@@ -1,0 +1,266 @@
+"""Disposable Gate 2 pipeline API mounted independently of the Gate 1 app."""
+
+import json
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.api import auth, inspection_capture
+from app.core.database import get_db
+from app.core.deps import get_current_vendor
+from app.core.inspection_authz import check_open_visit, lock_vendor_visit_access
+from app.middleware.tenant_context import TenantContextMiddleware
+from app.services.inspection_capture import require_capture_package
+from app.services.inspection_original_storage import get_inspection_original_storage
+from app.services.inspection_submission import canonical_json, digest_of, utc_timestamp
+
+from pipeline_evidence import evaluate_submission
+from pipeline_transport import (
+    IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
+    parse_submission, negotiated_capabilities, require_same_attempt, uuid_text,
+)
+from app.schemas.inspection_capture import InspectionCaptureFinalize, InspectionCaptureRequest
+
+app = FastAPI(title="TrustCapture Gate 2 Pipeline Lab")
+app.add_middleware(TenantContextMiddleware)
+app.include_router(auth.router)
+PREFIX = "/api/v2/inspection-visits/{visit_id}"
+Actor = Annotated[object, Depends(get_current_vendor)]
+Database = Annotated[object, Depends(get_db)]
+Storage = Annotated[object, Depends(get_inspection_original_storage)]
+Generation = Annotated[int, Query(ge=1, le=MAX_GENERATION)]
+
+
+@app.get("/health")
+def health():
+    return {"status": "healthy", "service": "TrustCapture Gate 2 Pipeline Lab"}
+
+
+@app.exception_handler(WireError)
+async def wire_error(request, error):
+    return JSONResponse({"detail": error.detail}, status_code=error.status)
+
+
+@app.exception_handler(HTTPException)
+async def service_error(request, error):
+    detail = error.detail
+    if request.url.path.startswith("/api/v2/") and isinstance(detail, str):
+        detail = {"code": detail}
+    return JSONResponse({"detail": detail}, status_code=error.status_code, headers=error.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_error(request, error):
+    if any(item["type"] == "json_invalid" for item in error.errors()):
+        return JSONResponse({"detail": {"code": "INVALID_JSON"}}, status_code=400)
+    return JSONResponse({"detail": {"code": "INVALID_REQUEST"}}, status_code=422)
+
+
+async def scoped_visit(db, actor, visit_id, owner, assignment, generation):
+    try:
+        ids = [UUID(uuid_text(value)) for value in (visit_id, owner, assignment)]
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    if type(generation) is not int or not 1 <= generation <= MAX_GENERATION:
+        raise WireError(422, "INVALID_REQUEST")
+    if not IDENTIFIER.fullmatch(actor.vendor_id):
+        raise WireError(403, "VENDOR_INACTIVE")
+    visit = await lock_vendor_visit_access(
+        db, tenant_id=actor.tenant_id, vendor_id=actor.vendor_id, visit_id=ids[0],
+        owner_client_id=ids[1], assignment_id=ids[2], generation=generation,
+    )
+    await require_capture_package(db, visit)
+    document = (await db.execute(text("""
+        SELECT d.id, d.form_version_id, f.definition
+        FROM inspection_document_instance d JOIN inspection_form_version f ON f.id=d.form_version_id
+        WHERE d.visit_id=:visit
+    """), {"visit": visit.id})).mappings().one()
+    semantic = document["definition"].get("gate2_pipeline")
+    if not isinstance(semantic, dict):
+        raise WireError(404, "VISIT_NOT_FOUND")
+    package = semantic | {
+        "tenant_id": str(visit.tenant_id), "owner_client_id": str(visit.owner_client_id),
+        "vendor_id": visit.vendor_id, "visit_id": str(visit.id), "assignment_id": str(visit.assignment_id),
+        "generation": visit.generation, "document_instance_id": str(document["id"]),
+        "form_version_id": str(document["form_version_id"]),
+    }
+    return visit, package
+
+
+@app.get(PREFIX + "/package")
+async def load_package(visit_id: str, owner_client_id: str, assignment_id: str,
+                       generation: Generation, actor: Actor, db: Database,
+                       client_capability: Annotated[list[str] | None, Query()] = None):
+    visit, package = await scoped_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
+    await check_open_visit(db, visit)
+    negotiated_capabilities(package["required_capabilities"], client_capability or [])
+    return {"profile": PROFILE, "revision": visit.revision,
+            "expires_at": utc_timestamp(visit.expires_at), "package": package}
+
+
+async def check_capture_json(request: Request, body):
+    raw = await request.json()
+    if type(raw.get("generation")) is not int or not 1 <= body.generation <= MAX_GENERATION:
+        raise WireError(422, "INVALID_REQUEST")
+    try:
+        for field in ("owner_client_id", "assignment_id", "document_instance_id",
+                      "repeat_item_id", "client_capture_id"):
+            uuid_text(raw[field])
+        if isinstance(body, InspectionCaptureFinalize):
+            uuid_text(raw["key_id"])
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+
+
+@app.post(PREFIX + "/capture-reservations", status_code=201)
+async def reserve(visit_id: str, body: InspectionCaptureRequest, request: Request,
+                  response: Response, actor: Actor, db: Database):
+    await check_capture_json(request, body)
+    await scoped_visit(db, actor, visit_id, str(body.owner_client_id), str(body.assignment_id), body.generation)
+    return await inspection_capture.reserve_capture(UUID(visit_id), body, response, actor, db)
+
+
+@app.put(PREFIX + "/capture-reservations/{reservation_id}/original")
+async def upload(visit_id: str, reservation_id: str, owner_client_id: str, assignment_id: str,
+                 generation: Generation, request: Request, actor: Actor, db: Database, storage: Storage):
+    try:
+        reservation = UUID(uuid_text(reservation_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    await scoped_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
+    return await inspection_capture.store_capture_original(
+        UUID(visit_id), reservation, UUID(owner_client_id), UUID(assignment_id),
+        request, generation, actor, db, storage,
+    )
+
+
+@app.post(PREFIX + "/capture-reservations/{reservation_id}/finalize", status_code=201)
+async def finalize(visit_id: str, reservation_id: str, body: InspectionCaptureFinalize,
+                   request: Request, response: Response, actor: Actor, db: Database, storage: Storage):
+    await check_capture_json(request, body)
+    try:
+        reservation = UUID(uuid_text(reservation_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    await scoped_visit(db, actor, visit_id, str(body.owner_client_id), str(body.assignment_id), body.generation)
+    return await inspection_capture.finalize_capture(
+        UUID(visit_id), reservation, body, response, actor, db, storage,
+    )
+
+
+async def resolve_receipts(db, visit, offers):
+    ids = sorted({UUID(offer.evidence_id) for offer in offers})
+    if not ids:
+        return {}
+    rows = (await db.execute(text("""
+        SELECT c.id AS receipt_id,c.evidence_id,r.visit_id,r.assignment_id,r.generation,
+               x.owner_client_id,x.tenant_id,x.vendor_id,t.document_instance_id,
+               t.repeat_item_id,t.field_id,t.slot_id,
+               (e.file_hash=r.digest AND c.received_at<=r.deadline
+                AND k.inspection_enrollment_id IS NOT NULL AND k.revoked_at IS NULL
+                AND k.tenant_id=x.tenant_id AND k.vendor_id=x.vendor_id
+                AND c.received_at>=k.active_from
+                AND (k.active_to IS NULL OR c.received_at<k.active_to)) AS eligible
+        FROM inspection_capture_receipt c
+        JOIN inspection_upload_reservation r ON r.id=c.reservation_id
+        JOIN inspection_visit x ON x.id=r.visit_id
+        JOIN inspection_capture_target t ON t.id=r.target_id
+        JOIN evidence e ON e.evidence_id=c.evidence_id
+        JOIN device_keys k ON k.key_id=c.key_id
+        WHERE c.evidence_id=ANY(CAST(:ids AS uuid[]))
+          AND x.tenant_id=:tenant AND x.vendor_id=:vendor
+          AND e.tenant_id=x.tenant_id AND e.vendor_id=x.vendor_id
+    """), {"ids": ids, "tenant": visit.tenant_id, "vendor": visit.vendor_id})).mappings().all()
+    return {str(row["evidence_id"]): jsonable_encoder(dict(row)) for row in rows}
+
+
+def acknowledgement(visit, submission, manifest, manifest_digest, replayed):
+    return {
+        "code": "VISIT_SUBMITTED", "submission_id": str(submission),
+        "visit_id": str(visit.id), "assignment_id": str(visit.assignment_id),
+        "generation": visit.generation, "accepted_revision": manifest["accepted_revision"],
+        "submitted_at": manifest["submitted_at"], "manifest_digest": manifest_digest,
+        "documents": manifest["documents"], "replayed": replayed,
+    }
+
+
+@app.post(PREFIX + "/submit", status_code=201)
+async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise WireError(422, "INVALID_REQUEST")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+            raise WireError(422, "INVALID_REQUEST")
+        body.extend(chunk)
+    attempt = parse_submission(bytes(body), request.headers.get("content-encoding", "identity"))
+    data = attempt.request
+    visit, package = await scoped_visit(db, actor, visit_id, data.owner_client_id, data.assignment_id, data.generation)
+    existing = (await db.execute(text("""
+        SELECT id,request_digest,manifest,manifest_digest FROM inspection_visit_submission
+        WHERE visit_id=:visit AND assignment_id=:assignment AND submit_key=:key AND sealed
+    """), {"visit": visit.id, "assignment": visit.assignment_id, "key": data.submit_key})).mappings().one_or_none()
+    if existing:
+        require_same_attempt(attempt, existing["request_digest"])
+        return acknowledgement(visit, existing["id"], json.loads(existing["manifest"]),
+                               existing["manifest_digest"], True)
+    await check_open_visit(db, visit)
+    if data.expected_revision != visit.revision:
+        raise WireError(409, "VISIT_REVISION_CONFLICT", current_revision=visit.revision)
+    if data.document_instance_id != package["document_instance_id"]:
+        raise WireError(422, "INVALID_REQUEST")
+    evaluated = evaluate_submission(package, data, await resolve_receipts(db, visit, data.evidence))
+    if not evaluated["can_submit"]:
+        raise WireError(422, "SUBMISSION_VALIDATION_FAILED",
+                        configuration_errors=evaluated["configuration_errors"], errors=evaluated["errors"])
+    result = await seal_submission(db, visit, package, attempt, evaluated)
+    await db.commit()
+    return result
+
+
+async def seal_submission(db, visit, package, attempt, evaluated):
+    accepted_at = await db.scalar(text("SELECT clock_timestamp()"))
+    if accepted_at > visit.expires_at:
+        raise WireError(410, "VISIT_EXPIRED")
+    submission, revision = uuid4(), uuid4()
+    document = UUID(package["document_instance_id"])
+    content = canonical_json({
+        "profile": PROFILE, "document_instance_id": str(document),
+        "form_version_id": package["form_version_id"],
+        "answers": evaluated["submission_projection"], "evidence": evaluated["evidence_bindings"],
+    })
+    digest = digest_of(content)
+    manifest = {
+        "version": 1, "visit_id": str(visit.id), "assignment_id": str(visit.assignment_id),
+        "generation": visit.generation, "workflow_version_id": str(visit.workflow_version_id),
+        "submitted_at": utc_timestamp(accepted_at), "accepted_revision": visit.revision + 1,
+        "documents": [{"document_instance_id": str(document), "revision_id": str(revision), "digest": digest}],
+    }
+    serialized = canonical_json(manifest)
+    manifest_digest = digest_of(serialized)
+    params = dict(visit=visit.id, assignment=visit.assignment_id, generation=visit.generation,
+                  document=document, revision=revision, content=content, digest=digest,
+                  submission=submission, key=attempt.request.submit_key, request_digest=attempt.digest,
+                  manifest=serialized, manifest_digest=manifest_digest, submitted_at=accepted_at,
+                  accepted_revision=manifest["accepted_revision"])
+    for statement in (
+        """INSERT INTO inspection_document_revision (id,visit_id,document_instance_id,content,digest)
+           VALUES (:revision,:visit,:document,:content,:digest)""",
+        """INSERT INTO inspection_visit_submission (id,visit_id,assignment_id,generation,submit_key,
+           request_digest,manifest,manifest_digest,submitted_at,accepted_revision)
+           VALUES (:submission,:visit,:assignment,:generation,:key,:request_digest,:manifest,
+           :manifest_digest,:submitted_at,:accepted_revision)""",
+        """INSERT INTO inspection_submission_document (submission_id,visit_id,document_instance_id,revision_id,ordinal)
+           VALUES (:submission,:visit,:document,:revision,1)""",
+        "UPDATE inspection_visit_submission SET sealed=true WHERE id=:submission",
+    ):
+        await db.execute(text(statement), params)
+    visit.revision = manifest["accepted_revision"]
+    visit.submitted_at = accepted_at
+    await db.flush()
+    return acknowledgement(visit, submission, manifest, manifest_digest, False)

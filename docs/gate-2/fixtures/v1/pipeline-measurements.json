@@ -1,0 +1,3754 @@
+{
+  "fixture_version": 1,
+  "profile": "tc-inspection-semantics-v1",
+  "fixture_id": "pipeline-measurements",
+  "package": {
+    "tenant_id": "synthetic-tenant",
+    "owner_client_id": "synthetic-owner",
+    "vendor_id": "synthetic-vendor",
+    "visit_id": "pipeline-visit",
+    "assignment_id": "pipeline-assignment",
+    "generation": 1,
+    "document_instance_id": "pipeline-document",
+    "form_version_id": "pipeline-form-v1",
+    "rule_version": 1,
+    "required_capabilities": [
+      "repeat-same-item",
+      "conditional-photo",
+      "fixed-scale-decimal"
+    ],
+    "repeat_items": [
+      "pipe-a",
+      "pipe-b"
+    ],
+    "fields": [
+      {
+        "id": "result",
+        "type": "enum",
+        "options": [
+          "PASS",
+          "FAIL",
+          "NA"
+        ],
+        "required": true,
+        "scope": "item"
+      },
+      {
+        "id": "measurement",
+        "type": "decimal",
+        "scale": 2,
+        "unit": "mm",
+        "visible_if": {
+          "not": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          }
+        },
+        "required_if": {
+          "not": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          }
+        },
+        "scope": "item"
+      },
+      {
+        "id": "severity",
+        "type": "enum",
+        "options": [
+          "minor",
+          "major"
+        ],
+        "visible_if": {
+          "all": [
+            {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "FAIL"
+              ]
+            },
+            {
+              "not": {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "NA"
+                ]
+              }
+            }
+          ]
+        },
+        "required_if": {
+          "all": [
+            {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "FAIL"
+              ]
+            },
+            {
+              "not": {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "NA"
+                ]
+              }
+            }
+          ]
+        },
+        "scope": "item"
+      },
+      {
+        "id": "explanation",
+        "type": "text",
+        "visible_if": {
+          "eq": [
+            {
+              "scope": "item",
+              "field": "result"
+            },
+            "NA"
+          ]
+        },
+        "required_if": {
+          "eq": [
+            {
+              "scope": "item",
+              "field": "result"
+            },
+            "NA"
+          ]
+        },
+        "scope": "item"
+      }
+    ],
+    "slots": [
+      {
+        "id": "photo",
+        "field_id": "result",
+        "required_if": {
+          "eq": [
+            {
+              "scope": "item",
+              "field": "result"
+            },
+            "FAIL"
+          ]
+        },
+        "visible_if": {
+          "eq": [
+            {
+              "scope": "item",
+              "field": "result"
+            },
+            "FAIL"
+          ]
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "fail_pass_fail_snapshot_first_fail",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [],
+        "can_submit": true
+      }
+    },
+    {
+      "id": "fail_pass_fail_snapshot_pass",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "PASS",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "inactive"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "PASS",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [],
+        "errors": [],
+        "can_submit": true
+      }
+    },
+    {
+      "id": "fail_pass_fail_snapshot_restored_fail",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [],
+        "can_submit": true
+      }
+    },
+    {
+      "id": "not_applicable_with_explanation",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "NA",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major",
+            "explanation": "synthetic item unavailable"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "required"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "inactive"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "NA",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major",
+              "explanation": "synthetic item unavailable"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "NA",
+                "explanation": "synthetic item unavailable"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [],
+        "errors": [],
+        "can_submit": true
+      }
+    },
+    {
+      "id": "not_applicable_missing_explanation",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "NA",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "required"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "inactive"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "NA",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "NA"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [],
+        "errors": [
+          {
+            "code": "ANSWER_REQUIRED",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-b",
+            "field_id": "explanation",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "wrong_fraction",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.5",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.5",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_FORMAT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "exponent",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2e0",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2e0",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_FORMAT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "negative_zero",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "-0.00",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "-0.00",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_FORMAT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "leading_zero",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "02.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "02.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_FORMAT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "json_number",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": 2.5,
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": 2.5,
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "ANSWER_TYPE",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "wrong_scale",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.5",
+              "scale": 1,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.5",
+                "scale": 1,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_SCALE",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "wrong_unit",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "cm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "cm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_UNIT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "partial_draft_without_photo",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-a",
+        "pipe-b"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL"
+          }
+        }
+      },
+      "receipts": [],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL"
+            }
+          }
+        },
+        "retained_receipts": [],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [],
+        "errors": [
+          {
+            "code": "ANSWER_REQUIRED",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-b",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          },
+          {
+            "code": "ANSWER_REQUIRED",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-b",
+            "field_id": "severity",
+            "slot_id": null,
+            "receipt_id": null
+          },
+          {
+            "code": "REQUIRED_EVIDENCE_MISSING",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-b",
+            "field_id": null,
+            "slot_id": "photo",
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "unit_precedes_invalid_lexical",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2.5",
+              "scale": 2,
+              "unit": "cm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2.5",
+                "scale": 2,
+                "unit": "cm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_UNIT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "valid_12_digit_boundary",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "123456789012.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "123456789012.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "123456789012.50",
+                  "scale": 2,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [],
+        "can_submit": true
+      }
+    },
+    {
+      "id": "invalid_13_digit_boundary",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "1234567890123.50",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3.75",
+              "scale": 2,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "1234567890123.50",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3.75",
+                "scale": 2,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS"
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3.75",
+                  "scale": 2,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [
+          {
+            "code": "DECIMAL_FORMAT",
+            "document_instance_id": "pipeline-document",
+            "repeat_item_id": "pipe-a",
+            "field_id": "measurement",
+            "slot_id": null,
+            "receipt_id": null
+          }
+        ],
+        "can_submit": false
+      }
+    },
+    {
+      "id": "valid_scale_zero",
+      "client_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "display_order": [
+        "pipe-b",
+        "pipe-a"
+      ],
+      "answers": {
+        "document": {},
+        "items": {
+          "pipe-a": {
+            "result": "PASS",
+            "measurement": {
+              "value": "2",
+              "scale": 0,
+              "unit": "mm"
+            },
+            "severity": "minor"
+          },
+          "pipe-b": {
+            "result": "FAIL",
+            "measurement": {
+              "value": "3",
+              "scale": 0,
+              "unit": "mm"
+            },
+            "severity": "major"
+          }
+        }
+      },
+      "receipts": [
+        {
+          "for_repeat_item_id": "pipe-b",
+          "for_slot_id": "photo",
+          "receipt_id": "receipt-0032",
+          "evidence_id": "evidence-0033",
+          "eligible": true,
+          "tenant_id": "synthetic-tenant",
+          "owner_client_id": "synthetic-owner",
+          "vendor_id": "synthetic-vendor",
+          "visit_id": "pipeline-visit",
+          "assignment_id": "pipeline-assignment",
+          "generation": 1,
+          "document_instance_id": "pipeline-document",
+          "field_id": "result",
+          "slot_id": "photo",
+          "repeat_item_id": "pipe-b"
+        }
+      ],
+      "expected": {
+        "configuration_errors": [],
+        "applicability": [
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "severity",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-a",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-a",
+            "id": "photo",
+            "state": "inactive"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "result",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "measurement",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "severity",
+            "state": "required"
+          },
+          {
+            "kind": "field",
+            "repeat_item_id": "pipe-b",
+            "id": "explanation",
+            "state": "inactive"
+          },
+          {
+            "kind": "slot",
+            "repeat_item_id": "pipe-b",
+            "id": "photo",
+            "state": "required"
+          }
+        ],
+        "retained_answers": {
+          "document": {},
+          "items": {
+            "pipe-a": {
+              "result": "PASS",
+              "measurement": {
+                "value": "2",
+                "scale": 0,
+                "unit": "mm"
+              },
+              "severity": "minor"
+            },
+            "pipe-b": {
+              "result": "FAIL",
+              "measurement": {
+                "value": "3",
+                "scale": 0,
+                "unit": "mm"
+              },
+              "severity": "major"
+            }
+          }
+        },
+        "retained_receipts": [
+          {
+            "for_repeat_item_id": "pipe-b",
+            "for_slot_id": "photo",
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "eligible": true,
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "submission_projection": {
+          "document": {},
+          "items": [
+            {
+              "repeat_item_id": "pipe-a",
+              "answers": {
+                "result": "PASS",
+                "measurement": {
+                  "value": "2",
+                  "scale": 0,
+                  "unit": "mm"
+                }
+              }
+            },
+            {
+              "repeat_item_id": "pipe-b",
+              "answers": {
+                "result": "FAIL",
+                "measurement": {
+                  "value": "3",
+                  "scale": 0,
+                  "unit": "mm"
+                },
+                "severity": "major"
+              }
+            }
+          ]
+        },
+        "evidence_bindings": [
+          {
+            "receipt_id": "receipt-0032",
+            "evidence_id": "evidence-0033",
+            "tenant_id": "synthetic-tenant",
+            "owner_client_id": "synthetic-owner",
+            "vendor_id": "synthetic-vendor",
+            "visit_id": "pipeline-visit",
+            "assignment_id": "pipeline-assignment",
+            "generation": 1,
+            "document_instance_id": "pipeline-document",
+            "field_id": "result",
+            "slot_id": "photo",
+            "repeat_item_id": "pipe-b"
+          }
+        ],
+        "errors": [],
+        "can_submit": true
+      },
+      "package_override": {
+        "fields": [
+          {
+            "id": "result",
+            "type": "enum",
+            "options": [
+              "PASS",
+              "FAIL",
+              "NA"
+            ],
+            "required": true,
+            "scope": "item"
+          },
+          {
+            "id": "measurement",
+            "type": "decimal",
+            "scale": 0,
+            "unit": "mm",
+            "visible_if": {
+              "not": {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "NA"
+                ]
+              }
+            },
+            "required_if": {
+              "not": {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "NA"
+                ]
+              }
+            },
+            "scope": "item"
+          },
+          {
+            "id": "severity",
+            "type": "enum",
+            "options": [
+              "minor",
+              "major"
+            ],
+            "visible_if": {
+              "all": [
+                {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "FAIL"
+                  ]
+                },
+                {
+                  "not": {
+                    "eq": [
+                      {
+                        "scope": "item",
+                        "field": "result"
+                      },
+                      "NA"
+                    ]
+                  }
+                }
+              ]
+            },
+            "required_if": {
+              "all": [
+                {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "FAIL"
+                  ]
+                },
+                {
+                  "not": {
+                    "eq": [
+                      {
+                        "scope": "item",
+                        "field": "result"
+                      },
+                      "NA"
+                    ]
+                  }
+                }
+              ]
+            },
+            "scope": "item"
+          },
+          {
+            "id": "explanation",
+            "type": "text",
+            "visible_if": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            },
+            "required_if": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            },
+            "scope": "item"
+          }
+        ]
+      }
+    }
+  ]
+}
