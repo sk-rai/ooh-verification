@@ -1,0 +1,118 @@
+"""Verify authoring through vendor package discovery using fresh fixtures."""
+
+import argparse
+import asyncio
+from itertools import count
+import json
+from pathlib import Path
+from secrets import randbelow
+from uuid import UUID
+
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.core.database import AsyncSessionLocal
+from app.core.security import create_access_token
+from pipeline_api import app
+from tests import test_gate1_inspection_authz as fixtures
+
+
+def headers(ids, actor):
+    subject = str(ids["owner_client_id"]) if actor == "client" else ids["vendor_id"]
+    token = create_access_token({"sub": subject, "type": actor, "vendor_id": ids["vendor_id"]})
+    return {"X-Tenant-ID": str(ids["tenant_id"]), "Authorization": "Bearer " + token}
+
+
+def check(response, status, code=None):
+    data = response.json()
+    assert response.status_code == status, (response.status_code, data)
+    if code:
+        assert data["detail"]["code"] == code, data
+    print(json.dumps({"method": response.request.method, "path": response.request.url.path,
+                      "status": status, "response": data}, separators=(",", ":")))
+    return data
+
+
+async def main(seed_android=False):
+    async with AsyncSessionLocal() as db:
+        where = (await db.execute(text("SELECT current_database(),inet_server_port()"))).one()
+        assert tuple(where) == ("trustcapture_gate2_test", 55482)
+    fixtures.fixture_number = count(10000 + randbelow(89999))
+    ids, _ = await fixtures.seed(AsyncSessionLocal)
+    other, _ = await fixtures.seed(AsyncSessionLocal)
+    package_path = Path(__file__).resolve().parents[1] / "fixtures/v1/pipeline-measurements.json"
+    package = json.loads(package_path.read_text())["package"]
+    rules = {key: package[key] for key in ("rule_version", "required_capabilities", "fields", "slots")}
+    draft = {"title": "Synthetic pipeline", "rules": rules}
+    owner, vendor, outsider = headers(ids, "client"), headers(ids, "vendor"), headers(other, "client")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        draft_first = check(await client.post("/api/v2/inspection-form-drafts",json=draft,headers=owner),201)
+        path = "/api/v2/inspection-form-drafts/" + draft_first["draft_id"]
+        check(await client.post(path+"/publish",json={"expected_revision":1},headers=outsider),404,"FORM_DRAFT_NOT_FOUND")
+        first = check(await client.post(path+"/publish",json={"expected_revision":1},headers=owner),201)
+        check(await client.post(path+"/publish",json={"expected_revision":1},headers=owner),409,"FORM_DRAFT_ALREADY_PUBLISHED")
+
+        async def assign(version, auth=owner, vendor_id=ids["vendor_id"], status=201, code=None):
+            return check(await client.post("/api/v2/inspection-assignments", headers=auth,
+                json={"form_version_id":version,"vendor_id":vendor_id}),status,code)
+
+        check_id = first["form_version_id"]
+        await assign(check_id, auth=outsider, status=404, code="PUBLISHED_FORM_NOT_FOUND")
+        await assign(check_id, vendor_id=other["vendor_id"], status=404, code="ASSIGNABLE_VENDOR_NOT_FOUND")
+        old = await assign(check_id)
+
+        async def fetch(assignment):
+            query = [(key,assignment[key]) for key in ("assignment_id","generation")]
+            query += [("owner_client_id",str(ids["owner_client_id"]))]
+            query += [("client_capability",v) for v in rules["required_capabilities"]]
+            return check(await client.get("/api/v2/inspection-visits/"+assignment["visit_id"]+"/package",
+                                          params=query,headers=vendor),200)
+
+        original = await fetch(old)
+        assert original["package"]["form_version_id"] == check_id
+        assert len(original["package"]["repeat_items"]) == 2
+        if seed_android:
+            async with AsyncSessionLocal() as db:
+                phone = await db.scalar(text("SELECT phone_number FROM vendors WHERE vendor_id=:vendor"),
+                                        {"vendor": ids["vendor_id"]})
+            print(json.dumps(old | {"vendor_id": ids["vendor_id"], "vendor_phone": phone,
+                                     "tenant_id": str(ids["tenant_id"]),
+                                     "owner_client_id": str(ids["owner_client_id"]),
+                                     "repeat_items": original["package"]["repeat_items"]}, indent=2))
+            return
+        assert (await client.get("/api/v2/inspection-visits",headers=vendor)).json()["assignments"][0]["visit_id"] == old["visit_id"]
+
+        updated_fields = [field | {"options":["minor","major","critical"]}
+                          if field["id"] == "severity" else field for field in rules["fields"]]
+        newer = draft | {"title":"Synthetic pipeline v2","expected_revision":1,
+                         "rules":rules|{"fields":updated_fields}}
+        check(await client.put(path,json=newer,headers=owner),200)
+        check(await client.put(path,json=newer,headers=owner),409,"FORM_DRAFT_REVISION_CONFLICT")
+        second = check(await client.post(path+"/publish",json={"expected_revision":2},headers=owner),201)
+        assert second["form_version_id"] != check_id
+        next_assignment = await assign(second["form_version_id"])
+        assert await fetch(old) == original
+        new = await fetch(next_assignment)
+        assert new["package"]["form_version_id"] == second["form_version_id"]
+        assert new["package"]["fields"] == updated_fields
+        discovered=check(await client.get("/api/v2/inspection-visits",headers=vendor),200)
+        assert {a["visit_id"] for a in discovered["assignments"]} == {old["visit_id"],next_assignment["visit_id"]}
+        assert check(await client.get("/api/v2/inspection-visits",headers=headers(other,"vendor")),200)["assignments"] == []
+
+    async with AsyncSessionLocal() as db:
+        try:
+            async with db.begin_nested():
+                await db.execute(text("UPDATE inspection_form_version SET definition='{}' WHERE id=:id"),
+                                 {"id":UUID(check_id)})
+        except DBAPIError as error:
+            assert getattr(error.orig,"sqlstate",None) == "55000"
+        else:
+            raise AssertionError("Published form was mutable")
+    print("PASS draft, publish, assignment, discovery, package load, tenant isolation and immutable version pinning")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed-android", action="store_true")
+    asyncio.run(main(parser.parse_args().seed_android))

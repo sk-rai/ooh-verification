@@ -6,7 +6,7 @@ import sys
 from pipeline_transport import Submission, evaluator_id, wire_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conformance"))
-from run import evaluate
+from run import configuration, evaluate
 
 PACKAGE_UUIDS = (
     "tenant_id", "owner_client_id", "visit_id", "assignment_id",
