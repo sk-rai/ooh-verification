@@ -47,6 +47,15 @@ async def main(seed_android=False):
     draft = {"title": "Synthetic pipeline", "rules": rules}
     owner, vendor, outsider = headers(ids, "client"), headers(ids, "vendor"), headers(other, "client")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        profile = (await client.get("/api/clients/me", headers=owner))
+        assert profile.status_code == 200
+        assert profile.json()["client_id"] == str(ids["owner_client_id"])
+        assert profile.json()["tenant_id"] == str(ids["tenant_id"])
+        wrong_tenant = owner | {"X-Tenant-ID": str(other["tenant_id"])}
+        check(await client.get("/api/clients/me", headers=wrong_tenant),
+              403, "TENANT_SCOPE_MISMATCH")
+        assert (await client.get("/api/clients/me", headers=vendor)).status_code == 403
+        print("PASS local client profile, wrong-tenant rejection and vendor-token rejection")
         draft_first = check(await client.post("/api/v2/inspection-form-drafts",json=draft,headers=owner),201)
         path = "/api/v2/inspection-form-drafts/" + draft_first["draft_id"]
         check(await client.post(path+"/publish",json={"expected_revision":1},headers=outsider),404,"FORM_DRAFT_NOT_FOUND")
@@ -57,10 +66,30 @@ async def main(seed_android=False):
             return check(await client.post("/api/v2/inspection-assignments", headers=auth,
                 json={"form_version_id":version,"vendor_id":vendor_id}),status,code)
 
+        versions = check(await client.get("/api/v2/inspection-form-versions", headers=owner), 200)
+        assert [v["form_version_id"] for v in versions["versions"]] == [first["form_version_id"]]
+        assert check(await client.get("/api/v2/inspection-form-versions", headers=outsider),
+                     200)["versions"] == []
+        vendors = check(await client.get("/api/v2/inspection-assignable-vendors", headers=owner), 200)
+        assert [v["vendor_id"] for v in vendors["vendors"]] == [ids["vendor_id"]]
+        assert (await client.get("/api/v2/inspection-form-versions", headers=vendor)).status_code == 403
         check_id = first["form_version_id"]
         await assign(check_id, auth=outsider, status=404, code="PUBLISHED_FORM_NOT_FOUND")
         await assign(check_id, vendor_id=other["vendor_id"], status=404, code="ASSIGNABLE_VENDOR_NOT_FOUND")
-        old = await assign(check_id)
+        retry_headers = owner | {"Idempotency-Key": "synthetic-create-assignment-01"}
+        request = {"form_version_id": check_id, "vendor_id": ids["vendor_id"]}
+
+        async def create_or_replay():
+            return check(await client.post("/api/v2/inspection-assignments",
+                                           headers=retry_headers, json=request), 201)
+
+        old, duplicate = await asyncio.gather(create_or_replay(), create_or_replay())
+        assert duplicate == old
+        assert await create_or_replay() == old
+        check(await client.post("/api/v2/inspection-assignments", headers=retry_headers,
+                                json=request | {"expires_in_hours": 24}),
+              409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+        assert await create_or_replay() == old
 
         async def fetch(assignment):
             query = [(key,assignment[key]) for key in ("assignment_id","generation")]
@@ -91,6 +120,10 @@ async def main(seed_android=False):
         check(await client.put(path,json=newer,headers=owner),409,"FORM_DRAFT_REVISION_CONFLICT")
         second = check(await client.post(path+"/publish",json={"expected_revision":2},headers=owner),201)
         assert second["form_version_id"] != check_id
+        versions = check(await client.get("/api/v2/inspection-form-versions", headers=owner), 200)
+        assert [v["form_version_id"] for v in versions["versions"]] == [
+            second["form_version_id"], first["form_version_id"]
+        ]
         next_assignment = await assign(second["form_version_id"])
         assert await fetch(old) == original
         new = await fetch(next_assignment)

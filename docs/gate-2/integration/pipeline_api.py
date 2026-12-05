@@ -19,7 +19,7 @@ from app.services.inspection_capture import require_capture_package
 from app.services.inspection_original_storage import get_inspection_original_storage
 from app.services.inspection_submission import canonical_json, digest_of, utc_timestamp
 
-from pipeline_authoring import router as authoring_router
+from pipeline_authoring import client_profile_router, router as authoring_router
 from pipeline_evidence import evaluate_submission
 from pipeline_transport import (
     IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
@@ -31,6 +31,7 @@ app = FastAPI(title="TrustCapture Gate 2 Pipeline Lab")
 app.add_middleware(TenantContextMiddleware)
 app.include_router(auth.router)
 app.include_router(authoring_router)
+app.include_router(client_profile_router)
 PREFIX = "/api/v2/inspection-visits/{visit_id}"
 async def get_pipeline_vendor(request: Request, actor=Depends(get_current_vendor)):
     if str(actor.tenant_id) != str(request.state.tenant_id):

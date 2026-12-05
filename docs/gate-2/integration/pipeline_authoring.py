@@ -5,7 +5,7 @@ import json
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Header, Request
 from pydantic import Field
 from sqlalchemy import text
 
@@ -89,6 +89,20 @@ def check_rules(rules):
         raise WireError(422, "UNSUPPORTED_FORM_SHAPE")
 
 
+client_profile_router = APIRouter(prefix="/api")
+
+
+@client_profile_router.get("/clients/me")
+async def local_client_profile(owner: Owner):
+    return {
+        "client_id": str(owner.client_id),
+        "tenant_id": str(owner.tenant_id),
+        "email": owner.email,
+        "company_name": owner.company_name,
+        "subscription_tier": owner.subscription_tier.value,
+    }
+
+
 @router.post("/inspection-form-drafts", status_code=201)
 async def create_draft(body: Draft, owner: Owner, db: Database):
     await lock_active_tenant(db, owner.tenant_id)
@@ -152,23 +166,88 @@ async def publish(draft_id: str, body: Publish, owner: Owner, db: Database):
     return {"draft_id": draft_id, "draft_revision": row["revision"], "form_version_id": str(version)}
 
 
+ASSIGNABLE_VENDOR = """
+    v.tenant_id=:tenant AND v.status='active' AND v.vendor_id<>'REVIEW'
+    AND (v.created_by_client_id=:owner OR EXISTS (
+        SELECT 1 FROM vendor_client_associations a WHERE a.vendor_id=v.vendor_id
+        AND a.client_id=:owner AND a.tenant_id=:tenant AND a.status='active'))
+"""
+
+@router.get("/inspection-form-versions")
+async def list_form_versions(owner: Owner, db: Database):
+    await lock_active_tenant(db, owner.tenant_id)
+    rows = (await db.execute(text("""
+        SELECT p.form_version_id,p.draft_id,p.draft_revision,
+               f.definition->>'gate2_title' AS title,f.published_at
+        FROM gate2_published_form p
+        JOIN inspection_form_version f ON f.id=p.form_version_id
+        WHERE p.tenant_id=:tenant AND p.owner_client_id=:owner
+        ORDER BY f.published_at DESC,p.form_version_id
+    """), scope(owner))).mappings().all()
+    return {"versions": [
+        dict(row) | {"published_at": utc_timestamp(row["published_at"])}
+        for row in rows
+    ]}
+
+
+@router.get("/inspection-assignable-vendors")
+async def list_assignable_vendors(owner: Owner, db: Database):
+    await lock_active_tenant(db, owner.tenant_id)
+    rows = (await db.execute(text(f"""
+        SELECT v.vendor_id,v.name FROM vendors v
+        WHERE {ASSIGNABLE_VENDOR} ORDER BY v.name,v.vendor_id
+    """), scope(owner))).mappings().all()
+    return {"vendors": [dict(row) for row in rows]}
+
+
+async def recall_assignment(db, attempt):
+    # Hold the owner lock through the write and commit so concurrent
+    # requests for the same owner cannot both create a visit for one key.
+    await db.execute(text("""
+        SELECT client_id FROM clients
+        WHERE client_id=:owner AND tenant_id=:tenant FOR UPDATE
+    """), attempt)
+    stored = (await db.execute(text("""
+        SELECT request, response FROM gate2_assignment_attempt
+        WHERE tenant_id=:tenant AND owner_client_id=:owner AND attempt_key=:key
+    """), attempt)).mappings().one_or_none()
+    if stored is None:
+        return None
+    if stored["request"] != json.loads(attempt["request"]):
+        raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+    return stored["response"]
+
+
 @router.post("/inspection-assignments", status_code=201)
-async def assign(body: Assignment, owner: Owner, db: Database):
+async def assign(
+    body: Assignment, owner: Owner, db: Database,
+    idempotency_key: Annotated[str | None, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )] = None,
+):
     if not IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
     await lock_active_tenant(db, owner.tenant_id)
     params = scope(owner) | dict(version=wire_uuid(body.form_version_id),vendor=body.vendor_id)
+    attempt = None
+    if idempotency_key is not None:
+        attempt = params | {
+            "key": idempotency_key,
+            "request": json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")),
+        }
+        replay = await recall_assignment(db, attempt)
+        if replay is not None:
+            return replay
     definition = await db.scalar(text("""
         SELECT f.definition FROM gate2_published_form p JOIN inspection_form_version f ON f.id=p.form_version_id
         WHERE p.form_version_id=:version AND p.tenant_id=:tenant AND p.owner_client_id=:owner
     """), params)
     if definition is None:
         raise WireError(404, "PUBLISHED_FORM_NOT_FOUND")
-    vendor = await db.scalar(text("""
-        SELECT v.vendor_id FROM vendors v WHERE v.vendor_id=:vendor AND v.tenant_id=:tenant
-        AND v.status='active' AND (v.created_by_client_id=:owner OR EXISTS (
-          SELECT 1 FROM vendor_client_associations a WHERE a.vendor_id=v.vendor_id
-          AND a.client_id=:owner AND a.tenant_id=:tenant AND a.status='active'))
+    vendor = await db.scalar(text(f"""
+        SELECT v.vendor_id FROM vendors v
+        WHERE v.vendor_id=:vendor AND {ASSIGNABLE_VENDOR}
         FOR UPDATE
     """), params)
     if vendor is None or vendor == "REVIEW":
@@ -198,6 +277,14 @@ async def assign(body: Assignment, owner: Owner, db: Database):
             VALUES (gen_random_uuid(),:document,:visit,'result','photo',:item,false)
         """), params | {"item": UUID(item)})
     await db.execute(text("UPDATE inspection_visit SET package_sealed_at=clock_timestamp() WHERE id=:visit"), params)
+    response = {"visit_id": str(visit), "assignment_id": str(assignment),
+                "document_instance_id": str(document), "form_version_id": body.form_version_id,
+                "generation": 1, "revision": 0, "expires_at": utc_timestamp(expires)}
+    if attempt is not None:
+        await db.execute(text("""
+            INSERT INTO gate2_assignment_attempt
+                (tenant_id,owner_client_id,attempt_key,visit_id,request,response)
+            VALUES (:tenant,:owner,:key,:visit,CAST(:request AS jsonb),CAST(:response AS jsonb))
+        """), attempt | {"visit": visit, "response": json.dumps(response)})
     await db.commit()
-    return {"visit_id": str(visit), "assignment_id": str(assignment), "document_instance_id": str(document),
-            "form_version_id": body.form_version_id, "generation": 1, "revision": 0, "expires_at": utc_timestamp(expires)}
+    return response
