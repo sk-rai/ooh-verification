@@ -30,7 +30,13 @@ app = FastAPI(title="TrustCapture Gate 2 Pipeline Lab")
 app.add_middleware(TenantContextMiddleware)
 app.include_router(auth.router)
 PREFIX = "/api/v2/inspection-visits/{visit_id}"
-Actor = Annotated[object, Depends(get_current_vendor)]
+async def get_pipeline_vendor(request: Request, actor=Depends(get_current_vendor)):
+    if str(actor.tenant_id) != str(request.state.tenant_id):
+        raise WireError(403, "TENANT_SCOPE_MISMATCH")
+    return actor
+
+
+Actor = Annotated[object, Depends(get_pipeline_vendor)]
 Database = Annotated[object, Depends(get_db)]
 Storage = Annotated[object, Depends(get_inspection_original_storage)]
 Generation = Annotated[int, Query(ge=1, le=MAX_GENERATION)]
@@ -90,6 +96,42 @@ async def scoped_visit(db, actor, visit_id, owner, assignment, generation):
         "form_version_id": str(document["form_version_id"]),
     }
     return visit, package
+
+
+@app.get("/api/v2/inspection-visits")
+async def list_assignments(actor: Actor, db: Database,
+                           limit: Annotated[int, Query(ge=1, le=50)] = 20,
+                           after_visit_id: str | None = None):
+    """Discover open pipeline assignments for the signed-in vendor."""
+    if actor.status.value != "active" or not IDENTIFIER.fullmatch(actor.vendor_id):
+        raise WireError(403, "VENDOR_INACTIVE")
+    try:
+        cursor = UUID(uuid_text(after_visit_id)) if after_visit_id is not None else None
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+
+    rows = (await db.execute(text("""
+        SELECT v.id AS visit_id,v.owner_client_id,v.assignment_id,v.generation,v.revision,
+               v.expires_at,d.id AS document_instance_id,d.form_version_id
+        FROM inspection_visit v
+        JOIN tenant_config tenant ON tenant.tenant_id=v.tenant_id AND tenant.is_active
+        JOIN inspection_document_instance d ON d.visit_id=v.id
+        JOIN inspection_form_version f ON f.id=d.form_version_id
+        WHERE v.tenant_id=:tenant AND v.vendor_id=:vendor
+          AND v.package_sealed_at IS NOT NULL AND v.submitted_at IS NULL AND v.revoked_at IS NULL
+          AND v.expires_at>=clock_timestamp() AND v.generation BETWEEN 1 AND :max_generation
+          AND jsonb_typeof(f.definition->'gate2_pipeline')='object'
+          AND (CAST(:cursor AS uuid) IS NULL OR v.id>CAST(:cursor AS uuid))
+          AND (SELECT count(*) FROM inspection_document_instance x WHERE x.visit_id=v.id)=1
+        ORDER BY v.id
+        LIMIT :fetch_count
+    """), {"tenant": actor.tenant_id, "vendor": actor.vendor_id, "max_generation": MAX_GENERATION,
+           "cursor": cursor, "fetch_count": limit + 1})).mappings().all()
+    page = rows[:limit]
+    return {
+        "assignments": [dict(row) | {"expires_at": utc_timestamp(row["expires_at"])} for row in page],
+        "next_after_visit_id": str(page[-1]["visit_id"]) if len(rows) > limit else None,
+    }
 
 
 @app.get(PREFIX + "/package")

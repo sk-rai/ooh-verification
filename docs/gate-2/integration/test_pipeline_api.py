@@ -94,6 +94,17 @@ async def main():
     async with AsyncClient(transport=transport,base_url="http://127.0.0.1:8003",headers=headers,trust_env=False) as client:
         params = list(scope.items()) + [("client_capability", c) for c in (
             "repeat-same-item","conditional-photo","fixed-scale-decimal")]
+        listing = check(await client.get("/api/v2/inspection-visits"),200)
+        item, = listing["assignments"]
+        assert item["visit_id"] == str(ids["visit_id"]) and item["document_instance_id"] == document
+        assert item["assignment_id"] == scope["assignment_id"] and item["revision"] == 0
+        assert listing["next_after_visit_id"] is None
+        assert check(await client.get("/api/v2/inspection-visits",params={
+            "after_visit_id":str(ids["visit_id"])}),200)["assignments"] == []
+        other, *_ = await fixture()
+        check(await client.get("/api/v2/inspection-visits",headers={
+            "X-Tenant-ID":str(other["tenant_id"])}),403,"TENANT_SCOPE_MISMATCH")
+        assert check(await client.get("/api/v2/inspection-visits"),200)["assignments"] == [item]
         package = check(await client.get(path+"/package",params=params),200)
         assert package["package"]["repeat_items"] == [a,b]
         capability = check(await client.get(path+"/package",params=scope),409,"UNSUPPORTED_CAPABILITY")
@@ -139,6 +150,7 @@ async def main():
         accepted=check(await client.post(path+"/submit",content=body,headers=content_type),201)
         assert len(accepted["documents"]) == 1 and accepted["replayed"] is False
         check(await client.get(path+"/package",params=params),409,"VISIT_ALREADY_SUBMITTED")
+        assert check(await client.get("/api/v2/inspection-visits"),200)["assignments"] == []
         check(await client.post(path+"/submit",content=body+b" ",headers=content_type),409,"IDEMPOTENCY_PAYLOAD_MISMATCH")
         replay=check(await client.post(path+"/submit",content=body,headers=content_type),201)
         assert replay == accepted|{"replayed":True}
