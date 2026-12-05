@@ -19,7 +19,7 @@ from app.services.inspection_capture import require_capture_package
 from app.services.inspection_original_storage import get_inspection_original_storage
 from app.services.inspection_submission import canonical_json, digest_of, utc_timestamp
 
-from pipeline_authoring import client_profile_router, router as authoring_router
+from pipeline_authoring import client_profile_router, multi_authoring_router, router as authoring_router
 from pipeline_evidence import evaluate_submission
 from pipeline_transport import (
     IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
@@ -31,6 +31,7 @@ app = FastAPI(title="TrustCapture Gate 2 Pipeline Lab")
 app.add_middleware(TenantContextMiddleware)
 app.include_router(auth.router)
 app.include_router(authoring_router)
+app.include_router(multi_authoring_router)
 app.include_router(client_profile_router)
 PREFIX = "/api/v2/inspection-visits/{visit_id}"
 async def get_pipeline_vendor(request: Request, actor=Depends(get_current_vendor)):
@@ -58,7 +59,7 @@ async def wire_error(request, error):
 @app.exception_handler(HTTPException)
 async def service_error(request, error):
     detail = error.detail
-    if request.url.path.startswith("/api/v2/") and isinstance(detail, str):
+    if request.url.path.startswith(("/api/v2/", "/api/v3/")) and isinstance(detail, str):
         detail = {"code": detail}
     return JSONResponse({"detail": detail}, status_code=error.status_code, headers=error.headers)
 
@@ -70,7 +71,7 @@ async def request_error(request, error):
     return JSONResponse({"detail": {"code": "INVALID_REQUEST"}}, status_code=422)
 
 
-async def scoped_visit(db, actor, visit_id, owner, assignment, generation):
+async def authorized_visit(db, actor, visit_id, owner, assignment, generation):
     try:
         ids = [UUID(uuid_text(value)) for value in (visit_id, owner, assignment)]
     except ValueError as error:
@@ -83,6 +84,19 @@ async def scoped_visit(db, actor, visit_id, owner, assignment, generation):
         db, tenant_id=actor.tenant_id, vendor_id=actor.vendor_id, visit_id=ids[0],
         owner_client_id=ids[1], assignment_id=ids[2], generation=generation,
     )
+    return visit
+
+
+async def scoped_visit(db, actor, visit_id, owner, assignment, generation):
+    visit = await authorized_visit(db, actor, visit_id, owner, assignment, generation)
+    multi_document = await db.scalar(text("""
+        SELECT multi_document_submission
+        FROM inspection_workflow_version
+        WHERE id = :workflow
+    """), {"workflow": visit.workflow_version_id})
+    if multi_document:
+        raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
+
     await require_capture_package(db, visit)
     document = (await db.execute(text("""
         SELECT d.id, d.form_version_id, f.definition
@@ -146,6 +160,88 @@ async def load_package(visit_id: str, owner_client_id: str, assignment_id: str,
     negotiated_capabilities(package["required_capabilities"], client_capability or [])
     return {"profile": PROFILE, "revision": visit.revision,
             "expires_at": utc_timestamp(visit.expires_at), "package": package}
+
+
+@app.get("/api/v3/inspection-visits")
+async def list_multi_document_assignments(
+    actor: Actor, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    if actor.status.value != "active" or not IDENTIFIER.fullmatch(actor.vendor_id):
+        raise WireError(403, "VENDOR_INACTIVE")
+    try:
+        cursor = UUID(uuid_text(after_visit_id)) if after_visit_id is not None else None
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+
+    rows = (await db.execute(text("""
+        SELECT v.id AS visit_id, v.owner_client_id, v.assignment_id, v.generation,
+               v.revision, v.expires_at
+        FROM inspection_visit v
+        JOIN tenant_config tenant ON tenant.tenant_id = v.tenant_id AND tenant.is_active
+        JOIN inspection_workflow_version w ON w.id = v.workflow_version_id
+        WHERE v.tenant_id = :tenant AND v.vendor_id = :vendor
+          AND w.multi_document_submission
+          AND v.package_sealed_at IS NOT NULL AND v.submitted_at IS NULL
+          AND v.revoked_at IS NULL AND v.expires_at >= clock_timestamp()
+          AND v.generation BETWEEN 1 AND :max_generation
+          AND (CAST(:cursor AS uuid) IS NULL OR v.id > CAST(:cursor AS uuid))
+        ORDER BY v.id
+        LIMIT :fetch_count
+    """), {"tenant": actor.tenant_id, "vendor": actor.vendor_id,
+           "max_generation": MAX_GENERATION, "cursor": cursor,
+           "fetch_count": limit + 1})).mappings().all()
+    page = rows[:limit]
+    return {
+        "assignments": [dict(row) | {"expires_at": utc_timestamp(row["expires_at"])}
+                        for row in page],
+        "next_after_visit_id": str(page[-1]["visit_id"]) if len(rows) > limit else None,
+    }
+
+
+@app.get("/api/v3/inspection-visits/{visit_id}/package")
+async def load_multi_document_package(
+    visit_id: str, owner_client_id: str, assignment_id: str, generation: Generation,
+    actor: Actor, db: Database,
+    client_capability: Annotated[list[str] | None, Query()] = None,
+):
+    visit = await authorized_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
+    await check_open_visit(db, visit)
+    if visit.package_sealed_at is None:
+        raise WireError(409, "PACKAGE_NOT_SEALED")
+
+    rows = (await db.execute(text("""
+        SELECT d.id, d.ordinal, d.instance_number, d.form_version_id, f.definition
+        FROM inspection_document_instance d
+        JOIN inspection_workflow_version w ON w.id = d.workflow_version_id
+        JOIN inspection_form_version f ON f.id = d.form_version_id
+        WHERE d.visit_id = :visit AND w.multi_document_submission
+        ORDER BY d.ordinal
+    """), {"visit": visit.id})).mappings().all()
+    if [(row["ordinal"], row["instance_number"]) for row in rows] != [(1, 1), (2, 1)]:
+        raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
+
+    identity = {
+        "tenant_id": str(visit.tenant_id), "owner_client_id": str(visit.owner_client_id),
+        "vendor_id": visit.vendor_id, "visit_id": str(visit.id),
+        "assignment_id": str(visit.assignment_id), "generation": visit.generation,
+    }
+    documents = []
+    required = {}
+    for row in rows:
+        semantic = row["definition"].get("gate2_pipeline")
+        if not isinstance(semantic, dict):
+            raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
+        required.update(dict.fromkeys(semantic["required_capabilities"]))
+        package = semantic | identity | {
+            "document_instance_id": str(row["id"]),
+            "form_version_id": str(row["form_version_id"]),
+        }
+        documents.append({"ordinal": row["ordinal"], "package": package})
+    negotiated_capabilities(list(required), client_capability or [])
+    return {"profile": PROFILE, "revision": visit.revision,
+            "expires_at": utc_timestamp(visit.expires_at), "documents": documents}
 
 
 async def check_capture_json(request: Request, body):

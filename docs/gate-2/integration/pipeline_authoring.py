@@ -18,6 +18,7 @@ from pipeline_evidence import configuration
 from pipeline_transport import IDENTIFIER, PROFILE, WireError, WireModel, uuid_text
 
 router = APIRouter(prefix="/api/v2")
+multi_authoring_router = APIRouter(prefix="/api/v3")
 Database = Annotated[object, Depends(get_db)]
 
 
@@ -52,6 +53,12 @@ class Publish(WireModel):
 
 class Assignment(WireModel):
     form_version_id: str
+    vendor_id: str
+    expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+
+class MultiDocumentAssignment(WireModel):
+    form_version_ids: list[str] = Field(min_length=2, max_length=2)
     vendor_id: str
     expires_in_hours: int = Field(default=168, ge=1, le=720)
 
@@ -226,10 +233,27 @@ async def assign(
         pattern=r"^[A-Za-z0-9_-]+$",
     )] = None,
 ):
+    return await create_assignment(body, [body.form_version_id], owner, db, idempotency_key)
+
+
+@multi_authoring_router.post("/inspection-assignments", status_code=201)
+async def assign_multiple(
+    body: MultiDocumentAssignment, owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    return await create_assignment(body, body.form_version_ids, owner, db, idempotency_key)
+
+
+async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     if not IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
+    versions = [wire_uuid(value) for value in form_version_ids]
+    multi_document = len(versions) == 2
     await lock_active_tenant(db, owner.tenant_id)
-    params = scope(owner) | dict(version=wire_uuid(body.form_version_id),vendor=body.vendor_id)
+    params = scope(owner) | {"vendor": body.vendor_id}
     attempt = None
     if idempotency_key is not None:
         attempt = params | {
@@ -239,12 +263,20 @@ async def assign(
         replay = await recall_assignment(db, attempt)
         if replay is not None:
             return replay
-    definition = await db.scalar(text("""
-        SELECT f.definition FROM gate2_published_form p JOIN inspection_form_version f ON f.id=p.form_version_id
-        WHERE p.form_version_id=:version AND p.tenant_id=:tenant AND p.owner_client_id=:owner
-    """), params)
-    if definition is None:
-        raise WireError(404, "PUBLISHED_FORM_NOT_FOUND")
+    documents = []
+    for ordinal, version in enumerate(versions, 1):
+        definition = await db.scalar(text("""
+            SELECT f.definition
+            FROM gate2_published_form p JOIN inspection_form_version f ON f.id = p.form_version_id
+            WHERE p.form_version_id = :version AND p.tenant_id = :tenant
+              AND p.owner_client_id = :owner
+        """), params | {"version": version})
+        if definition is None:
+            raise WireError(404, "PUBLISHED_FORM_NOT_FOUND")
+        documents.append({
+            "document": uuid4(), "requirement": uuid4(), "version": version,
+            "ordinal": ordinal, "definition": definition,
+        })
     vendor = await db.scalar(text(f"""
         SELECT v.vendor_id FROM vendors v
         WHERE v.vendor_id=:vendor AND {ASSIGNABLE_VENDOR}
@@ -252,34 +284,65 @@ async def assign(
     """), params)
     if vendor is None or vendor == "REVIEW":
         raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
-    visit, assignment, document, workflow, requirement = (uuid4() for _ in range(5))
+    visit, assignment, workflow = (uuid4() for _ in range(3))
     now = await db.scalar(text("SELECT clock_timestamp()"))
     expires = now + timedelta(hours=body.expires_in_hours)
-    params |= dict(visit=visit, assignment=assignment, document=document, workflow=workflow,
-                   requirement=requirement, expires=expires)
-    for sql in (
-        """INSERT INTO inspection_workflow_version (id,tenant_id,owner_client_id)
-           VALUES (:workflow,:tenant,:owner)""",
-        """INSERT INTO inspection_document_requirement
-           (id,workflow_version_id,tenant_id,owner_client_id,form_version_id,position,min_instances,max_instances)
-           VALUES (:requirement,:workflow,:tenant,:owner,:version,1,1,1)""",
-        "UPDATE inspection_workflow_version SET published_at=clock_timestamp() WHERE id=:workflow",
-        """INSERT INTO inspection_visit (id,tenant_id,owner_client_id,vendor_id,assignment_id,expires_at,workflow_version_id)
-           VALUES (:visit,:tenant,:owner,:vendor,:assignment,:expires,:workflow)""",
-        """INSERT INTO inspection_document_instance
-           (id,visit_id,tenant_id,owner_client_id,form_version_id,ordinal,workflow_version_id,requirement_id,instance_number)
-           VALUES (:document,:visit,:tenant,:owner,:version,1,:workflow,:requirement,1)""",
-    ):
-        await db.execute(text(sql), params)
-    for item in definition["gate2_pipeline"]["repeat_items"]:
+    params |= dict(visit=visit, assignment=assignment, workflow=workflow, expires=expires,
+                   multi_document=multi_document)
+    await db.execute(text("""
+        INSERT INTO inspection_workflow_version
+            (id, tenant_id, owner_client_id, multi_document_submission)
+        VALUES (:workflow, :tenant, :owner, :multi_document)
+    """), params)
+    for document in documents:
         await db.execute(text("""
-            INSERT INTO inspection_capture_target (id,document_instance_id,visit_id,field_id,slot_id,repeat_item_id,required)
-            VALUES (gen_random_uuid(),:document,:visit,'result','photo',:item,false)
-        """), params | {"item": UUID(item)})
-    await db.execute(text("UPDATE inspection_visit SET package_sealed_at=clock_timestamp() WHERE id=:visit"), params)
+            INSERT INTO inspection_document_requirement
+                (id, workflow_version_id, tenant_id, owner_client_id, form_version_id,
+                 position, min_instances, max_instances)
+            VALUES (:requirement, :workflow, :tenant, :owner, :version, :ordinal, 1, 1)
+        """), params | document)
+    await db.execute(text("""
+        UPDATE inspection_workflow_version SET published_at = clock_timestamp()
+        WHERE id = :workflow
+    """), params)
+    await db.execute(text("""
+        INSERT INTO inspection_visit
+            (id, tenant_id, owner_client_id, vendor_id, assignment_id, expires_at, workflow_version_id)
+        VALUES (:visit, :tenant, :owner, :vendor, :assignment, :expires, :workflow)
+    """), params)
+
+    issued = []
+    for document in documents:
+        document_params = params | document
+        await db.execute(text("""
+            INSERT INTO inspection_document_instance
+                (id, visit_id, tenant_id, owner_client_id, form_version_id,
+                 ordinal, workflow_version_id, requirement_id, instance_number)
+            VALUES (:document, :visit, :tenant, :owner, :version,
+                    :ordinal, :workflow, :requirement, 1)
+        """), document_params)
+        for item in document["definition"]["gate2_pipeline"]["repeat_items"]:
+            await db.execute(text("""
+                INSERT INTO inspection_capture_target
+                    (id, document_instance_id, visit_id, field_id, slot_id, repeat_item_id, required)
+                VALUES (gen_random_uuid(), :document, :visit, 'result', 'photo', :item, false)
+            """), document_params | {"item": UUID(item)})
+        issued.append({
+            "ordinal": document["ordinal"],
+            "document_instance_id": str(document["document"]),
+            "form_version_id": str(document["version"]),
+        })
+
+    await db.execute(text("""
+        UPDATE inspection_visit SET package_sealed_at = clock_timestamp() WHERE id = :visit
+    """), params)
     response = {"visit_id": str(visit), "assignment_id": str(assignment),
-                "document_instance_id": str(document), "form_version_id": body.form_version_id,
                 "generation": 1, "revision": 0, "expires_at": utc_timestamp(expires)}
+    if multi_document:
+        response["documents"] = issued
+    else:
+        response["document_instance_id"] = issued[0]["document_instance_id"]
+        response["form_version_id"] = issued[0]["form_version_id"]
     if attempt is not None:
         await db.execute(text("""
             INSERT INTO gate2_assignment_attempt
