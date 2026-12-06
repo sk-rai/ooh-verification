@@ -180,6 +180,60 @@ ASSIGNABLE_VENDOR = """
         AND a.client_id=:owner AND a.tenant_id=:tenant AND a.status='active'))
 """
 
+@multi_authoring_router.get("/inspection-visits/{visit_id}/submission")
+async def review_submission(visit_id: str, owner: Owner, db: Database):
+    """Return the sealed Gate 2 snapshot and its exact pinned definitions."""
+    params = scope(owner) | {"visit": wire_uuid(visit_id)}
+    await lock_active_tenant(db, owner.tenant_id)
+    rows = (await db.execute(text("""
+        SELECT s.id AS submission_id, v.id AS visit_id, s.assignment_id, s.generation,
+               s.accepted_revision, s.submitted_at, s.manifest_digest,
+               m.ordinal, m.document_instance_id, m.revision_id,
+               d.form_version_id, f.definition, r.content, r.digest
+        FROM inspection_visit v
+        JOIN inspection_visit_submission s ON s.visit_id = v.id AND s.sealed
+        JOIN inspection_submission_document m ON m.submission_id = s.id AND m.visit_id = v.id
+        JOIN inspection_document_instance d ON d.id = m.document_instance_id AND d.visit_id = v.id
+        JOIN inspection_document_revision r ON r.id = m.revision_id AND r.visit_id = v.id
+            AND r.document_instance_id = d.id
+        JOIN inspection_form_version f ON f.id = d.form_version_id
+            AND f.tenant_id = v.tenant_id AND f.owner_client_id = v.owner_client_id
+        WHERE v.id = :visit AND v.tenant_id = :tenant AND v.owner_client_id = :owner
+        ORDER BY m.ordinal
+    """), params)).mappings().all()
+    if not rows or any(
+        not isinstance(row["definition"].get("gate2_pipeline"), dict) for row in rows
+    ):
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    submission = rows[0]
+    documents = []
+    for row in rows:
+        snapshot = json.loads(row["content"])
+        documents.append({
+            "ordinal": row["ordinal"],
+            "document_instance_id": str(row["document_instance_id"]),
+            "revision_id": str(row["revision_id"]),
+            "form_version_id": str(row["form_version_id"]),
+            "digest": row["digest"],
+            "title": row["definition"].get("gate2_title"),
+            "definition": row["definition"]["gate2_pipeline"],
+            "answers": snapshot["answers"],
+            "evidence": snapshot["evidence"],
+        })
+    return {
+        "profile": PROFILE,
+        "submission_id": str(submission["submission_id"]),
+        "visit_id": str(submission["visit_id"]),
+        "assignment_id": str(submission["assignment_id"]),
+        "generation": submission["generation"],
+        "accepted_revision": submission["accepted_revision"],
+        "submitted_at": utc_timestamp(submission["submitted_at"]),
+        "manifest_digest": submission["manifest_digest"],
+        "documents": documents,
+    }
+
+
 @router.get("/inspection-form-versions")
 async def list_form_versions(owner: Owner, db: Database):
     await lock_active_tenant(db, owner.tenant_id)

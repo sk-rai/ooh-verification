@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.core.database import AsyncSessionLocal
+from app.models.client import Client
 from app.models.device_key import DeviceKey
 from app.services.device_key_service import compute_key_fingerprint
 from pipeline_api import app
@@ -55,6 +56,61 @@ def document_answers(package, result, evidence):
         }},
         "evidence": evidence,
     }
+
+
+async def check_historical_review(client, visit_path, ids, owner, vendor, accepted,
+                                  packages, evidence_id, draft_path, rules):
+    review_path = visit_path + "/submission"
+    review = check(await client.get(review_path, headers=owner), 200)
+    for field in ("submission_id", "accepted_revision", "manifest_digest"):
+        assert review[field] == accepted[field], review
+
+    expected_documents = [
+        (ordinal, package["document_instance_id"], package["form_version_id"],
+         member["revision_id"], member["digest"])
+        for ordinal, (package, member) in enumerate(zip(packages, accepted["documents"]), 1)
+    ]
+    assert [
+        (doc["ordinal"], doc["document_instance_id"], doc["form_version_id"],
+         doc["revision_id"], doc["digest"])
+        for doc in review["documents"]
+    ] == expected_documents, review
+    for doc, package in zip(review["documents"], packages):
+        assert doc["definition"]["fields"] == package["fields"], doc
+        assert doc["definition"]["repeat_items"] == package["repeat_items"], doc
+    bindings = review["documents"][0]["evidence"]
+    assert len(bindings) == 1 and bindings[0]["evidence_id"] == evidence_id, bindings
+    assert not review["documents"][1]["evidence"]
+    print("PASS owner review preserves document order, pinned definitions, and sealed evidence")
+
+    wrong_owner_id = uuid4()
+    async with AsyncSessionLocal.begin() as db:
+        db.add(Client(
+            client_id=wrong_owner_id, tenant_id=ids["tenant_id"],
+            company_name="Synthetic historical review outsider",
+            email=f"{wrong_owner_id}@example.invalid",
+            password_hash="unused", phone_number="+15550102002",
+        ))
+    wrong_owner = headers(ids | {"owner_client_id": wrong_owner_id}, "client")
+    check(await client.get(review_path, headers=wrong_owner),
+          404, "SEALED_SUBMISSION_NOT_FOUND")
+    other, _ = await fixtures.seed(AsyncSessionLocal)
+    check(await client.get(review_path, headers=headers(other, "client")),
+          404, "SEALED_SUBMISSION_NOT_FOUND")
+    check(await client.get(review_path, headers=owner | {"X-Tenant-ID": str(other["tenant_id"])}),
+          403, "TENANT_SCOPE_MISMATCH")
+    assert (await client.get(review_path, headers=vendor)).status_code == 403
+    print("PASS historical review denies wrong owner, wrong tenant, and vendor access")
+
+    check(await client.put(draft_path, headers=owner, json={
+        "title": "Synthetic pipeline v3", "expected_revision": 2, "rules": rules,
+    }), 200)
+    successor = check(await client.post(
+        draft_path + "/publish", headers=owner, json={"expected_revision": 3},
+    ), 201)
+    assert successor["form_version_id"] not in [p["form_version_id"] for p in packages]
+    assert check(await client.get(review_path, headers=owner), 200) == review
+    print("PASS publishing revision 3 leaves the historical response unchanged")
 
 
 async def main(expected_db):
@@ -193,6 +249,11 @@ async def main(expected_db):
         assert replay == (accepted | {"replayed": True}), replay
         assert check(await client.get(discovery_path, headers=vendor), 200)["assignments"] == []
         print("PASS exact replay after package closure and whitespace-only conflict")
+
+        await check_historical_review(
+            client, visit_path, ids, owner, vendor, accepted,
+            [first, second], offer["evidence_id"], draft_path, rules,
+        )
 
     async with AsyncSessionLocal() as db:
         state = (await db.execute(text("""
