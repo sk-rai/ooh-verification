@@ -3,8 +3,14 @@ import { createRoot } from 'react-dom/client'
 
 type Version = { form_version_id: string; title: string; draft_revision: number }
 type Vendor = { vendor_id: string; name: string }
-type Assignment = { visit_id: string; assignment_id: string; expires_at: string }
-type Attempt = { key: string; body: string }
+type AssignedDocument = { ordinal: number; document_instance_id: string; form_version_id: string }
+type Assignment = {
+  visit_id: string
+  assignment_id: string
+  expires_at: string
+  documents?: AssignedDocument[]
+}
+type Attempt = { key: string; body: string; apiVersion?: 2 | 3 }
 type Session = { tenant: string; owner: string; token: string }
 
 class ApiError extends Error {
@@ -35,6 +41,7 @@ function App() {
   const [versions, setVersions] = useState<Version[]>([])
   const [vendors, setVendors] = useState<Vendor[]>([])
   const [attempt, setAttempt] = useState<Attempt>()
+  const [includeSecondForm, setIncludeSecondForm] = useState(false)
   const [result, setResult] = useState<Assignment>()
   const [message, setMessage] = useState('')
 
@@ -77,6 +84,7 @@ function App() {
       setVersions(forms.versions)
       setVendors(people.vendors)
       setAttempt(saved ? JSON.parse(saved) : undefined)
+    setIncludeSecondForm(false)
       setResult(undefined)
       setSession(active)
     })
@@ -84,13 +92,26 @@ function App() {
 
   async function send(active: Session, saved: Attempt) {
     try {
-      const accepted = await api<Assignment>('/api/v2/inspection-assignments', active.tenant, active.token, {
+      const route = saved.apiVersion === 3 ? '/api/v3/inspection-assignments' : '/api/v2/inspection-assignments'
+      const accepted = await api<Assignment>(route, active.tenant, active.token, {
         method: 'POST',
         headers: { 'Idempotency-Key': saved.key },
         body: saved.body,
       })
       if (!accepted.visit_id || !accepted.assignment_id || !accepted.expires_at) {
         throw new Error('Incomplete acknowledgement')
+      }
+      if (saved.apiVersion === 3) {
+        const expected = JSON.parse(saved.body).form_version_ids
+        if (!Array.isArray(accepted.documents) || accepted.documents.length !== 2 ||
+            !accepted.documents.every((document, index) =>
+              document?.ordinal === index + 1 &&
+              document.form_version_id === expected[index] &&
+              document.document_instance_id
+            ) ||
+            accepted.documents[0].document_instance_id === accepted.documents[1].document_instance_id) {
+          throw new Error('Incomplete document acknowledgement')
+        }
       }
       sessionStorage.removeItem(storageKey(active))
       setAttempt(undefined)
@@ -111,10 +132,16 @@ function App() {
     const fields = new FormData(event.currentTarget)
     const active = session
     void run(async () => {
-      const saved = {
+      const firstVersion = fields.get('version')
+      const secondVersion = fields.get('secondVersion')
+      const forms = includeSecondForm
+        ? { form_version_ids: [firstVersion, secondVersion] }
+        : { form_version_id: firstVersion }
+      const saved: Attempt = {
         key: crypto.randomUUID(),
+        apiVersion: includeSecondForm ? 3 : 2,
         body: JSON.stringify({
-          form_version_id: fields.get('version'),
+          ...forms,
           vendor_id: fields.get('vendor'),
           expires_in_hours: Number(fields.get('hours')),
         }),
@@ -140,13 +167,28 @@ function App() {
       {attempt ? <p><button disabled={busy} onClick={() => void run(() => send(session, attempt))}>
         Retry saved assignment
       </button></p> : <form onSubmit={createAssignment}>
-        <p><label>Published form version <select name="version" defaultValue="" required>
+        <p><label>{includeSecondForm ? 'Document 1 published form version' : 'Published form version'}{' '}
+        <select name="version" defaultValue="" required>
           <option value="" disabled>Select a version</option>
           {versions.map(v => <option key={v.form_version_id} value={v.form_version_id}>
             {v.title} (revision {v.draft_revision})
           </option>)}
         </select></label></p>
-        <p><label>Vendor <select name="vendor" defaultValue="" required>
+        <p><label><input
+        type="checkbox"
+        checked={includeSecondForm}
+        onChange={event => setIncludeSecondForm(event.target.checked)}
+        disabled={busy || !versions.length}
+      /> Add a second published form</label></p>
+      {includeSecondForm && <p><label>Document 2 published form version{' '}
+        <select name="secondVersion" defaultValue="" required>
+          <option value="" disabled>Select a version</option>
+          {versions.map(v => <option key={v.form_version_id} value={v.form_version_id}>
+            {v.title} (revision {v.draft_revision})
+          </option>)}
+        </select>
+      </label></p>}
+      <p><label>Vendor <select name="vendor" defaultValue="" required>
           <option value="" disabled>Select a vendor</option>
           {vendors.map(v => <option key={v.vendor_id} value={v.vendor_id}>{v.name} ({v.vendor_id})</option>)}
         </select></label></p>
@@ -160,6 +202,15 @@ function App() {
       <h2>Assignment created</h2>
       <dl><dt>Visit</dt><dd>{result.visit_id}</dd><dt>Assignment</dt><dd>{result.assignment_id}</dd>
         <dt>Expires</dt><dd>{result.expires_at}</dd></dl>
+    {result.documents && <>
+      <h3>Issued documents</h3>
+      <ol>{result.documents.map(document => {
+        const version = versions.find(v => v.form_version_id === document.form_version_id)
+        return <li key={document.document_instance_id}>
+          {version ? `${version.title} (revision ${version.draft_revision})` : document.form_version_id}
+        </li>
+      })}</ol>
+    </>}
     </section>}
   </main>
 }
