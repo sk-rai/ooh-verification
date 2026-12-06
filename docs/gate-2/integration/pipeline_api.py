@@ -15,7 +15,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_vendor
 from app.core.inspection_authz import check_open_visit, lock_vendor_visit_access
 from app.middleware.tenant_context import TenantContextMiddleware
-from app.services.inspection_capture import require_capture_package
+from app.services.inspection_capture import require_capture_package, reserve_inspection_upload
 from app.services.inspection_original_storage import get_inspection_original_storage
 from app.services.inspection_submission import canonical_json, digest_of, utc_timestamp
 
@@ -34,6 +34,7 @@ app.include_router(authoring_router)
 app.include_router(multi_authoring_router)
 app.include_router(client_profile_router)
 PREFIX = "/api/v2/inspection-visits/{visit_id}"
+MULTI_PREFIX = "/api/v3/inspection-visits/{visit_id}"
 async def get_pipeline_vendor(request: Request, actor=Depends(get_current_vendor)):
     if str(actor.tenant_id) != str(request.state.tenant_id):
         raise WireError(403, "TENANT_SCOPE_MISMATCH")
@@ -200,14 +201,7 @@ async def list_multi_document_assignments(
     }
 
 
-@app.get("/api/v3/inspection-visits/{visit_id}/package")
-async def load_multi_document_package(
-    visit_id: str, owner_client_id: str, assignment_id: str, generation: Generation,
-    actor: Actor, db: Database,
-    client_capability: Annotated[list[str] | None, Query()] = None,
-):
-    visit = await authorized_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
-    await check_open_visit(db, visit)
+async def require_multi_document_package(db, visit):
     if visit.package_sealed_at is None:
         raise WireError(409, "PACKAGE_NOT_SEALED")
 
@@ -222,6 +216,20 @@ async def load_multi_document_package(
     if [(row["ordinal"], row["instance_number"]) for row in rows] != [(1, 1), (2, 1)]:
         raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
 
+    if any(not isinstance(row["definition"].get("gate2_pipeline"), dict) for row in rows):
+        raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
+    return rows
+
+
+@app.get(MULTI_PREFIX + "/package")
+async def load_multi_document_package(
+    visit_id: str, owner_client_id: str, assignment_id: str, generation: Generation,
+    actor: Actor, db: Database,
+    client_capability: Annotated[list[str] | None, Query()] = None,
+):
+    visit = await authorized_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
+    await check_open_visit(db, visit)
+    rows = await require_multi_document_package(db, visit)
     identity = {
         "tenant_id": str(visit.tenant_id), "owner_client_id": str(visit.owner_client_id),
         "vendor_id": visit.vendor_id, "visit_id": str(visit.id),
@@ -230,9 +238,7 @@ async def load_multi_document_package(
     documents = []
     required = {}
     for row in rows:
-        semantic = row["definition"].get("gate2_pipeline")
-        if not isinstance(semantic, dict):
-            raise WireError(409, "UNSUPPORTED_VISIT_DOCUMENT_CONFIGURATION")
+        semantic = row["definition"]["gate2_pipeline"]
         required.update(dict.fromkeys(semantic["required_capabilities"]))
         package = semantic | identity | {
             "document_instance_id": str(row["id"]),
@@ -291,6 +297,61 @@ async def finalize(visit_id: str, reservation_id: str, body: InspectionCaptureFi
     await scoped_visit(db, actor, visit_id, str(body.owner_client_id), str(body.assignment_id), body.generation)
     return await inspection_capture.finalize_capture(
         UUID(visit_id), reservation, body, response, actor, db, storage,
+    )
+
+
+@app.post(MULTI_PREFIX + "/capture-reservations", status_code=201)
+async def reserve_multi_document(
+    visit_id: str, body: InspectionCaptureRequest, request: Request,
+    response: Response, actor: Actor, db: Database,
+):
+    await check_capture_json(request, body)
+    await authorized_visit(
+        db, actor, visit_id, str(body.owner_client_id), str(body.assignment_id), body.generation,
+    )
+    result = await reserve_inspection_upload(
+        db, actor=actor, visit_id=UUID(visit_id), request=body,
+        validate_package=require_multi_document_package,
+    )
+    await db.commit()
+    if result.replayed:
+        response.status_code = 200
+    return result
+
+
+@app.put(MULTI_PREFIX + "/capture-reservations/{reservation_id}/original")
+async def upload_multi_document(
+    visit_id: str, reservation_id: str, owner_client_id: str, assignment_id: str,
+    generation: Generation, request: Request, actor: Actor, db: Database, storage: Storage,
+):
+    try:
+        reservation = UUID(uuid_text(reservation_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    visit = await authorized_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
+    await require_multi_document_package(db, visit)
+    return await inspection_capture.store_capture_original(
+        visit.id, reservation, UUID(owner_client_id), UUID(assignment_id),
+        request, generation, actor, db, storage,
+    )
+
+
+@app.post(MULTI_PREFIX + "/capture-reservations/{reservation_id}/finalize", status_code=201)
+async def finalize_multi_document(
+    visit_id: str, reservation_id: str, body: InspectionCaptureFinalize,
+    request: Request, response: Response, actor: Actor, db: Database, storage: Storage,
+):
+    await check_capture_json(request, body)
+    try:
+        reservation = UUID(uuid_text(reservation_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    visit = await authorized_visit(
+        db, actor, visit_id, str(body.owner_client_id), str(body.assignment_id), body.generation,
+    )
+    await require_multi_document_package(db, visit)
+    return await inspection_capture.finalize_capture(
+        visit.id, reservation, body, response, actor, db, storage,
     )
 
 

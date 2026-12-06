@@ -20,13 +20,15 @@ from app.schemas.inspection_capture import (
 
 async def reserve_inspection_upload(
     db: AsyncSession, *, actor: Vendor, visit_id: UUID, request: InspectionCaptureRequest,
+    validate_package=None,
 ) -> InspectionCaptureReservation:
     visit = await lock_vendor_visit(
         db, tenant_id=actor.tenant_id, vendor_id=actor.vendor_id, visit_id=visit_id,
         owner_client_id=request.owner_client_id, assignment_id=request.assignment_id,
         generation=request.generation,
     )
-    await require_capture_package(db, visit)
+    validator = require_capture_package if validate_package is None else validate_package
+    await validator(db, visit)
     params = request.model_dump() | {"visit_id": visit.id}
     existing = (await db.execute(text("""
         SELECT r.id, r.deadline, r.client_capture_id, r.upload_key, r.digest, r.byte_length,
