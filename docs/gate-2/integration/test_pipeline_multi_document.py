@@ -113,14 +113,19 @@ async def check_historical_review(client, visit_path, ids, owner, vendor, accept
     print("PASS publishing revision 3 leaves the historical response unchanged")
 
 
-async def main(expected_db):
-    if not expected_db.startswith("tc_gate2_multi_"):
-        raise SystemExit("Expected a disposable tc_gate2_multi_ database.")
+async def main(expected_db, *, correction_check=None):
+    db_prefix, revision = (
+        ("tc_gate2_multi_", "030_multi_document_seal")
+        if correction_check is None
+        else ("tc_gate2_correction_032_", "032_inspection_correction_decisions")
+    )
+    if not expected_db.startswith(db_prefix):
+        raise SystemExit(f"Expected a disposable {db_prefix} database.")
     async with AsyncSessionLocal() as db:
         identity = (await db.execute(text("""
             SELECT current_database(), inet_server_port(), version_num FROM alembic_version
         """))).one()
-        assert tuple(identity) == (expected_db, 55482, "030_multi_document_seal"), identity
+        assert tuple(identity) == (expected_db, 55482, revision), identity
 
     fixtures.fixture_number = count(10000 + randbelow(89999))
     ids, _ = await fixtures.seed(AsyncSessionLocal)
@@ -249,6 +254,16 @@ async def main(expected_db):
         assert replay == (accepted | {"replayed": True}), replay
         assert check(await client.get(discovery_path, headers=vendor), 200)["assignments"] == []
         print("PASS exact replay after package closure and whitespace-only conflict")
+
+        if correction_check is not None:
+            await correction_check(
+                client, owner=owner, vendor=vendor, scope=scope, visit_path=visit_path,
+                accepted=accepted, capabilities=rules["required_capabilities"], pins=pins,
+            )
+            assert check(await client.post(
+                submit_path, headers=json_headers, content=raw,
+            ), 201) == replay
+            print("PASS original exact submission replay is unchanged after correction")
 
         await check_historical_review(
             client, visit_path, ids, owner, vendor, accepted,
