@@ -102,6 +102,165 @@ async function api<T>(path: string, tenant: string, token?: string, init: Reques
   return data as T
 }
 
+type DraftSummary = {
+  draft_id: string
+  title: string
+  revision: number
+  published_form_version_id: string | null
+}
+type DraftDetail = DraftSummary & { rules: Record<string, unknown> }
+type DraftPage = { drafts: DraftSummary[]; next_after_draft_id: string | null }
+type DraftSaved = { draft_id: string; revision: number }
+type DraftPublished = { draft_id: string; draft_revision: number; form_version_id: string }
+
+const draftsRoute = '/api/v2/inspection-form-drafts'
+
+function FormDrafts({ session, busy, run, onVersions }: {
+  session: Session
+  busy: boolean
+  run: (action: () => Promise<void>) => Promise<void>
+  onVersions: (versions: Version[]) => void
+}) {
+  const [summaries, setSummaries] = useState<DraftSummary[]>()
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [selected, setSelected] = useState<DraftDetail>()
+  const [title, setTitle] = useState('')
+  const [rulesText, setRulesText] = useState('{}')
+  const [notice, setNotice] = useState('')
+  const [validation, setValidation] = useState('')
+  const dirty = title !== (selected?.title ?? '') ||
+    rulesText !== (selected ? JSON.stringify(selected.rules, null, 2) : '{}')
+
+  function request<T>(path: string, init?: RequestInit) {
+    return api<T>(path, session.tenant, session.token, init)
+  }
+
+  function showDraft(draft?: DraftDetail) {
+    setSelected(draft)
+    setTitle(draft?.title ?? '')
+    setRulesText(draft ? JSON.stringify(draft.rules, null, 2) : '{}')
+    setValidation('')
+    setNotice('')
+  }
+
+  async function listDrafts(after?: string) {
+    const query = after ? `?${new URLSearchParams({ after_draft_id: after })}` : ''
+    const page = await request<DraftPage>(draftsRoute + query)
+    setSummaries(current => after
+      ? [...(current ?? []), ...page.drafts.filter(draft =>
+        !current?.some(existing => existing.draft_id === draft.draft_id),
+      )]
+      : page.drafts)
+    setCursor(page.next_after_draft_id)
+  }
+
+  function openDraft(id: string) {
+    if (dirty && !window.confirm('Discard unsaved draft edits and load the saved revision?')) return
+    void run(async () => {
+      showDraft(await request<DraftDetail>(`${draftsRoute}/${encodeURIComponent(id)}`))
+    })
+  }
+
+  function saveDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setValidation('')
+    setNotice('')
+    const trimmedTitle = title.trim()
+    if (!trimmedTitle) {
+      setValidation('Enter a title.')
+      return
+    }
+
+    let rules: Record<string, unknown>
+    try {
+      const parsed: unknown = JSON.parse(rulesText)
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Expected rules object')
+      }
+      rules = parsed as Record<string, unknown>
+    } catch {
+      setValidation('Enter a valid JSON object for the form rules.')
+      return
+    }
+
+    void run(async () => {
+      const path = selected ? `${draftsRoute}/${encodeURIComponent(selected.draft_id)}` : draftsRoute
+      const body = { title: trimmedTitle, rules, ...(selected && { expected_revision: selected.revision }) }
+      const saved = await request<DraftSaved>(path, {
+        method: selected ? 'PUT' : 'POST', body: JSON.stringify(body),
+      })
+      showDraft({
+        draft_id: saved.draft_id, title: trimmedTitle, revision: saved.revision,
+        rules, published_form_version_id: null,
+      })
+      setNotice(`Saved revision ${saved.revision}.`)
+      await listDrafts()
+    })
+  }
+
+  function publishDraft() {
+    if (!selected || dirty || selected.published_form_version_id) return
+    const draft = selected
+    setValidation('')
+    setNotice('')
+    void run(async () => {
+      const published = await request<DraftPublished>(
+        `${draftsRoute}/${encodeURIComponent(draft.draft_id)}/publish`,
+        { method: 'POST', body: JSON.stringify({ expected_revision: draft.revision }) },
+      )
+      setSelected({ ...draft, published_form_version_id: published.form_version_id })
+      setNotice(`Published revision ${published.draft_revision}.`)
+      const versions = await request<{ versions: Version[] }>('/api/v2/inspection-form-versions')
+      onVersions(versions.versions)
+      await listDrafts()
+    })
+  }
+
+  return <section aria-labelledby="form-drafts">
+    <h2 id="form-drafts">Form drafts</h2>
+    <button type="button" disabled={busy} onClick={() => void run(() => listDrafts())}>
+      {summaries ? 'Refresh draft list' : 'Load drafts'}
+    </button>{' '}
+    <button type="button" disabled={busy} onClick={() => {
+      if (!dirty || window.confirm('Discard unsaved draft edits and start a new draft?')) showDraft()
+    }}>New draft</button>
+    {summaries && (summaries.length ? <ul>
+      {summaries.map(draft => <li key={draft.draft_id}>
+        <button type="button" disabled={busy} onClick={() => openDraft(draft.draft_id)}>
+          Open {draft.title} (revision {draft.revision})
+        </button>
+        {' '}{draft.published_form_version_id ? 'Published' : 'Unpublished'}
+      </li>)}
+    </ul> : <p>No drafts.</p>)}
+    {cursor && <button type="button" disabled={busy} onClick={() => {
+      void run(() => listDrafts(cursor))
+    }}>Load more drafts</button>}
+    <form onSubmit={saveDraft}>
+      <p><label>Draft title{' '}
+        <input value={title} onChange={event => setTitle(event.target.value)}
+          maxLength={120} required disabled={busy} />
+      </label></p>
+      <p><label>Rules JSON{' '}
+        <textarea value={rulesText} onChange={event => setRulesText(event.target.value)}
+          rows={12} cols={60} style={{ width: '100%', fontFamily: 'monospace' }}
+          spellCheck={false} required disabled={busy} />
+      </label></p>
+      {selected && <p>Saved revision {selected.revision}{' '}
+        {selected.published_form_version_id ? '— Published' : '— Unpublished'}
+      </p>}
+      <button disabled={busy || (!!selected && !dirty)}>Save draft</button>{' '}
+      {selected && <button type="button" disabled={busy}
+        onClick={() => openDraft(selected.draft_id)}>Reload saved draft</button>}
+    </form>
+    <p><button type="button"
+      disabled={busy || !selected || dirty || !!selected?.published_form_version_id}
+      onClick={publishDraft}>Publish saved revision</button></p>
+    {dirty && <p>Save your edits before publishing.</p>}
+    {validation && <p role="alert">{validation}</p>}
+    {notice && <p role="status">{notice}</p>}
+  </section>
+}
+
 function App() {
   const busyRef = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -399,6 +558,10 @@ function App() {
       </form>}
     </>}
     {message && <p role="alert">{message}</p>}
+    {session && <FormDrafts
+      key={`${session.tenant}:${session.owner}`}
+      session={session} busy={busy} run={run} onVersions={setVersions}
+    />}
     {session && <section aria-labelledby="historical-review">
       <h2 id="historical-review">Review a sealed visit</h2>
       <form onSubmit={reviewVisit}>
