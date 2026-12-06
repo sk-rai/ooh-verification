@@ -10,6 +10,20 @@ type Assignment = {
   expires_at: string
   documents?: AssignedDocument[]
 }
+type HistoricalDocument = AssignedDocument & {
+  title: string | null
+  revision_id: string
+  answers: unknown
+  evidence: unknown[]
+  definition: unknown
+}
+type HistoricalSubmission = {
+  submission_id: string
+  visit_id: string
+  accepted_revision: number
+  submitted_at: string
+  documents: HistoricalDocument[]
+}
 type Attempt = { key: string; body: string; apiVersion?: 2 | 3 }
 type Session = { tenant: string; owner: string; token: string }
 
@@ -43,6 +57,7 @@ function App() {
   const [attempt, setAttempt] = useState<Attempt>()
   const [includeSecondForm, setIncludeSecondForm] = useState(false)
   const [result, setResult] = useState<Assignment>()
+  const [review, setReview] = useState<HistoricalSubmission>()
   const [message, setMessage] = useState('')
 
   const storageKey = (s: Session) => `gate2-assignment:${s.tenant}:${s.owner}`
@@ -86,7 +101,8 @@ function App() {
       setAttempt(saved ? JSON.parse(saved) : undefined)
     setIncludeSecondForm(false)
       setResult(undefined)
-      setSession(active)
+      setReview(undefined)
+    setSession(active)
     })
   }
 
@@ -121,9 +137,35 @@ function App() {
         sessionStorage.removeItem(storageKey(active))
         setAttempt(undefined)
       }
-      if (error instanceof ApiError && error.status === 401) setSession(undefined)
+      if (error instanceof ApiError && error.status === 401) {
+      setSession(undefined)
+      setReview(undefined)
+    }
       throw error
     }
+  }
+
+  function reviewVisit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!session) return
+    const active = session
+    const visit = String(new FormData(event.currentTarget).get('reviewVisit') ?? '').trim()
+    if (!visit) return
+
+    void run(async () => {
+      setReview(undefined)
+      try {
+        const sealed = await api<HistoricalSubmission>(
+          `/api/v3/inspection-visits/${encodeURIComponent(visit)}/submission`,
+          active.tenant,
+          active.token,
+        )
+        setReview(sealed)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) setSession(undefined)
+        throw error
+      }
+    })
   }
 
   function createAssignment(event: FormEvent<HTMLFormElement>) {
@@ -161,7 +203,7 @@ function App() {
       <p><label>Password <input name="password" type="password" autoComplete="current-password" required /></label></p>
       <button disabled={busy}>Sign in</button>
     </form> : <>
-      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setMessage('') }}>
+      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setReview(undefined); setMessage('') }}>
         Sign out
       </button>
       {attempt ? <p><button disabled={busy} onClick={() => void run(() => send(session, attempt))}>
@@ -198,6 +240,43 @@ function App() {
       </form>}
     </>}
     {message && <p role="alert">{message}</p>}
+    {session && <section aria-labelledby="historical-review">
+      <h2 id="historical-review">Review a sealed visit</h2>
+      <form onSubmit={reviewVisit}>
+        <p><label>Visit ID <input name="reviewVisit" required /></label></p>
+        <button disabled={busy}>Load sealed submission</button>
+      </form>
+      {review && <div aria-live="polite">
+        <h3>Sealed submission</h3>
+        <dl>
+          <dt>Visit</dt><dd>{review.visit_id}</dd>
+          <dt>Submission</dt><dd>{review.submission_id}</dd>
+          <dt>Accepted revision</dt><dd>{review.accepted_revision}</dd>
+          <dt>Submitted at</dt><dd>{review.submitted_at}</dd>
+        </dl>
+        <ol>{review.documents.map(document => <li key={document.document_instance_id}>
+          <h4>{document.title ?? `Document ${document.ordinal}`}</h4>
+          <dl>
+            <dt>Pinned form version</dt><dd>{document.form_version_id}</dd>
+            <dt>Document revision</dt><dd>{document.revision_id}</dd>
+          </dl>
+          <h5>Accepted answers</h5>
+          <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {JSON.stringify(document.answers, null, 2)}
+          </pre>
+          <h5>Evidence references</h5>
+          {document.evidence.length ? <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {JSON.stringify(document.evidence, null, 2)}
+          </pre> : <p>No evidence references.</p>}
+          <details>
+            <summary>Pinned form definition</summary>
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              {JSON.stringify(document.definition, null, 2)}
+            </pre>
+          </details>
+        </li>)}</ol>
+      </div>}
+    </section>}
     {result && <section role="status">
       <h2>Assignment created</h2>
       <dl><dt>Visit</dt><dd>{result.visit_id}</dd><dt>Assignment</dt><dd>{result.assignment_id}</dd>
