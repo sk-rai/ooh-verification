@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Request
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import text
 
 from app.core.database import get_db
@@ -61,6 +61,18 @@ class MultiDocumentAssignment(WireModel):
     form_version_ids: list[str] = Field(min_length=2, max_length=2)
     vendor_id: str
     expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+
+class CorrectionRequest(WireModel):
+    source_submission_id: str
+    reason: str = Field(min_length=1, max_length=1000)
+
+    _uuid_fields = field_validator("source_submission_id")(uuid_text)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 def scope(owner):
@@ -305,7 +317,6 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     if not IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
     versions = [wire_uuid(value) for value in form_version_ids]
-    multi_document = len(versions) == 2
     await lock_active_tenant(db, owner.tenant_id)
     params = scope(owner) | {"vendor": body.vendor_id}
     attempt = None
@@ -338,9 +349,23 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     """), params)
     if vendor is None or vendor == "REVIEW":
         raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
+    response = await provision_assignment(db, params, documents, body.expires_in_hours)
+    if attempt is not None:
+        await db.execute(text("""
+            INSERT INTO gate2_assignment_attempt
+                (tenant_id,owner_client_id,attempt_key,visit_id,request,response)
+            VALUES (:tenant,:owner,:key,:visit,CAST(:request AS jsonb),CAST(:response AS jsonb))
+        """), attempt | {"visit": UUID(response["visit_id"]), "response": json.dumps(response)})
+    await db.commit()
+    return response
+
+
+async def provision_assignment(db, params, documents, expires_in_hours):
+    """Issue and pin a visit in the caller’s transaction."""
+    multi_document = len(documents) == 2
     visit, assignment, workflow = (uuid4() for _ in range(3))
     now = await db.scalar(text("SELECT clock_timestamp()"))
-    expires = now + timedelta(hours=body.expires_in_hours)
+    expires = now + timedelta(hours=expires_in_hours)
     params |= dict(visit=visit, assignment=assignment, workflow=workflow, expires=expires,
                    multi_document=multi_document)
     await db.execute(text("""
@@ -375,12 +400,23 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
             VALUES (:document, :visit, :tenant, :owner, :version,
                     :ordinal, :workflow, :requirement, 1)
         """), document_params)
-        for item in document["definition"]["gate2_pipeline"]["repeat_items"]:
+        if "source_document" in document:
             await db.execute(text("""
                 INSERT INTO inspection_capture_target
-                    (id, document_instance_id, visit_id, field_id, slot_id, repeat_item_id, required)
-                VALUES (gen_random_uuid(), :document, :visit, 'result', 'photo', :item, false)
-            """), document_params | {"item": UUID(item)})
+                    (id, document_instance_id, visit_id, field_id, slot_id,
+                     repeat_item_id, required)
+                SELECT gen_random_uuid(), :document, :visit, field_id, slot_id,
+                       repeat_item_id, required
+                FROM inspection_capture_target
+                WHERE document_instance_id = :source_document AND visit_id = :source_visit
+            """), document_params)
+        else:
+            for item in document["definition"]["gate2_pipeline"]["repeat_items"]:
+                await db.execute(text("""
+                    INSERT INTO inspection_capture_target
+                        (id, document_instance_id, visit_id, field_id, slot_id, repeat_item_id, required)
+                    VALUES (gen_random_uuid(), :document, :visit, 'result', 'photo', :item, false)
+                """), document_params | {"item": UUID(item)})
         issued.append({
             "ordinal": document["ordinal"],
             "document_instance_id": str(document["document"]),
@@ -397,11 +433,202 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     else:
         response["document_instance_id"] = issued[0]["document_instance_id"]
         response["form_version_id"] = issued[0]["form_version_id"]
-    if attempt is not None:
-        await db.execute(text("""
-            INSERT INTO gate2_assignment_attempt
-                (tenant_id,owner_client_id,attempt_key,visit_id,request,response)
-            VALUES (:tenant,:owner,:key,:visit,CAST(:request AS jsonb),CAST(:response AS jsonb))
-        """), attempt | {"visit": visit, "response": json.dumps(response)})
+    return response
+
+
+async def load_correction_source(db, params):
+    source = (await db.execute(text("""
+        SELECT a.vendor_id, w.multi_document_submission,
+               EXISTS (
+                   SELECT 1 FROM inspection_correction_link c
+                   WHERE c.follow_up_visit_id = v.id
+               ) AS is_follow_up
+        FROM inspection_visit v
+        JOIN inspection_visit_submission s
+          ON s.visit_id = v.id AND s.id = :source_submission AND s.sealed
+        JOIN inspection_assignment a
+          ON a.id = s.assignment_id AND a.visit_id = v.id
+          AND a.generation = s.generation AND a.tenant_id = v.tenant_id
+        JOIN inspection_workflow_version w ON w.id = v.workflow_version_id
+        WHERE v.id = :source_visit AND v.tenant_id = :tenant
+          AND v.owner_client_id = :owner AND v.package_sealed_at IS NOT NULL
+    """), params)).mappings().one_or_none()
+    if source is None:
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+    if not source["multi_document_submission"] or source["is_follow_up"]:
+        raise WireError(409, "UNSUPPORTED_CORRECTION_SOURCE")
+    return source
+
+
+async def lock_correction_vendor(db, params):
+    vendor = (await db.execute(text("""
+        SELECT v.vendor_id, v.created_by_client_id
+        FROM vendors v
+        WHERE v.vendor_id = :vendor AND v.tenant_id = :tenant
+          AND v.status = 'active' AND v.vendor_id <> 'REVIEW'
+        FOR UPDATE
+    """), params)).mappings().one_or_none()
+    if vendor is None:
+        raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
+    if vendor["created_by_client_id"] != params["owner"]:
+        association = await db.scalar(text("""
+            SELECT a.association_id FROM vendor_client_associations a
+            WHERE a.vendor_id = :vendor AND a.tenant_id = :tenant
+              AND a.client_id = :owner AND a.status = 'active'
+            ORDER BY a.association_id LIMIT 1 FOR SHARE
+        """), params)
+        if association is None:
+            raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
+
+
+@multi_authoring_router.get("/inspection-visits/{visit_id}/corrections")
+async def read_correction_status(visit_id: str, owner: Owner, db: Database):
+    """Show the linked follow-up without changing the original effective seal."""
+    await lock_active_tenant(db, owner.tenant_id)
+    params = scope(owner) | {"visit": wire_uuid(visit_id)}
+    row = (await db.execute(text("""
+        SELECT original.id AS source_submission_id, c.reason, c.issued_at,
+               c.issued_by_client_id, follow_up.id AS follow_up_visit_id,
+               follow_up.assignment_id AS follow_up_assignment_id,
+               follow_up.expires_at, accepted.id AS follow_up_submission_id,
+               CASE
+                   WHEN c.follow_up_visit_id IS NULL THEN NULL
+                   WHEN accepted.id IS NOT NULL THEN 'sealed_awaiting_decision'
+                   WHEN follow_up.revoked_at IS NOT NULL THEN 'revoked'
+                   WHEN clock_timestamp() > follow_up.expires_at THEN 'expired'
+                   ELSE 'pending'
+               END AS status
+        FROM inspection_visit source
+        JOIN inspection_visit_submission original
+          ON original.visit_id = source.id AND original.sealed
+        JOIN inspection_workflow_version w
+          ON w.id = source.workflow_version_id AND w.multi_document_submission
+        LEFT JOIN inspection_correction_link c
+          ON c.source_submission_id = original.id AND c.source_visit_id = source.id
+          AND c.tenant_id = source.tenant_id AND c.owner_client_id = source.owner_client_id
+        LEFT JOIN inspection_visit follow_up
+          ON follow_up.id = c.follow_up_visit_id AND follow_up.tenant_id = c.tenant_id
+          AND follow_up.owner_client_id = c.owner_client_id
+        LEFT JOIN inspection_visit_submission accepted
+          ON accepted.visit_id = follow_up.id AND accepted.sealed
+        WHERE source.id = :visit AND source.tenant_id = :tenant
+          AND source.owner_client_id = :owner
+          AND NOT EXISTS (
+              SELECT 1 FROM inspection_correction_link parent
+              WHERE parent.follow_up_visit_id = source.id
+          )
+    """), params)).mappings().one_or_none()
+    if row is None:
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    source_submission_id = str(row["source_submission_id"])
+    correction = None
+    if row["follow_up_visit_id"] is not None:
+        correction = {
+            "status": row["status"],
+            "reason": row["reason"],
+            "issued_at": utc_timestamp(row["issued_at"]),
+            "issued_by_client_id": str(row["issued_by_client_id"]),
+            "follow_up_visit_id": str(row["follow_up_visit_id"]),
+            "follow_up_assignment_id": str(row["follow_up_assignment_id"]),
+            "expires_at": utc_timestamp(row["expires_at"]),
+            "follow_up_submission_id": (
+                str(row["follow_up_submission_id"])
+                if row["follow_up_submission_id"] is not None else None
+            ),
+        }
+    return {
+        "source_visit_id": visit_id,
+        "source_submission_id": source_submission_id,
+        "effective_submission_id": source_submission_id,
+        "correction": correction,
+    }
+
+
+@multi_authoring_router.post("/inspection-visits/{visit_id}/corrections", status_code=201)
+async def issue_correction(
+    visit_id: str, body: CorrectionRequest, owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    params = scope(owner) | {
+        "source_visit": wire_uuid(visit_id),
+        "source_submission": UUID(body.source_submission_id),
+        "reason": body.reason,
+        "key": idempotency_key,
+    }
+    await lock_active_tenant(db, owner.tenant_id)
+    # Serialize correction keys and source issuance within this owner scope.
+    await db.execute(text("""
+        SELECT client_id FROM clients
+        WHERE client_id = :owner AND tenant_id = :tenant FOR UPDATE
+    """), params)
+    source = await load_correction_source(db, params)
+
+    stored = (await db.execute(text("""
+        SELECT source_visit_id, source_submission_id, reason, issuance_response
+        FROM inspection_correction_link
+        WHERE tenant_id = :tenant AND owner_client_id = :owner AND attempt_key = :key
+    """), params)).mappings().one_or_none()
+    if stored is not None:
+        if (stored["source_visit_id"], stored["source_submission_id"], stored["reason"]) != (
+            params["source_visit"], params["source_submission"], body.reason,
+        ):
+            raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+        return stored["issuance_response"]
+
+    already_issued = await db.scalar(text("""
+        SELECT 1 FROM inspection_correction_link
+        WHERE source_submission_id = :source_submission AND source_visit_id = :source_visit
+          AND tenant_id = :tenant AND owner_client_id = :owner
+    """), params)
+    if already_issued is not None:
+        raise WireError(409, "CORRECTION_ALREADY_ISSUED")
+
+    issued = (await db.execute(text("""
+        SELECT d.id AS source_document, d.form_version_id AS version,
+               d.ordinal, d.instance_number, r.position, r.min_instances,
+               r.max_instances, f.definition
+        FROM inspection_submission_document m
+        JOIN inspection_document_instance d
+          ON d.id = m.document_instance_id AND d.visit_id = m.visit_id
+        JOIN inspection_document_requirement r ON r.id = d.requirement_id
+        JOIN inspection_form_version f ON f.id = d.form_version_id
+          AND f.tenant_id = :tenant AND f.owner_client_id = :owner
+        WHERE m.submission_id = :source_submission AND m.visit_id = :source_visit
+          AND m.ordinal = d.ordinal
+        ORDER BY d.ordinal
+    """), params)).mappings().all()
+    if [
+        (d["ordinal"], d["instance_number"], d["position"], d["min_instances"], d["max_instances"])
+        for d in issued
+    ] != [(1, 1, 1, 1, 1), (2, 1, 2, 1, 1)] or any(
+        not isinstance(d["definition"].get("gate2_pipeline"), dict) for d in issued
+    ):
+        raise WireError(409, "UNSUPPORTED_CORRECTION_SOURCE")
+
+    params["vendor"] = source["vendor_id"]
+    await lock_correction_vendor(db, params)
+    documents = [
+        dict(row) | {"document": uuid4(), "requirement": uuid4()}
+        for row in issued
+    ]
+    response = await provision_assignment(db, params, documents, 168)
+    response = response | {
+        "source_visit_id": visit_id,
+        "source_submission_id": body.source_submission_id,
+    }
+    await db.execute(text("""
+        INSERT INTO inspection_correction_link
+            (source_submission_id, source_visit_id, follow_up_visit_id,
+             tenant_id, owner_client_id, issued_by_client_id, reason,
+             attempt_key, issuance_response)
+        VALUES (:source_submission, :source_visit, :follow_up,
+                :tenant, :owner, :owner, :reason, :key, CAST(:response AS jsonb))
+    """), params | {
+        "follow_up": UUID(response["visit_id"]), "response": json.dumps(response),
+    })
     await db.commit()
     return response
