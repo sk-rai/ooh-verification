@@ -5,7 +5,7 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import Field, field_validator
 from sqlalchemy import text
 
@@ -140,6 +140,63 @@ async def local_client_profile(owner: Owner):
         "company_name": owner.company_name,
         "subscription_tier": owner.subscription_tier.value,
     }
+
+
+def draft_summary(row):
+    return {
+        "draft_id": str(row["id"]),
+        "title": row["title"],
+        "revision": row["revision"],
+        "published_form_version_id": (
+            str(row["form_version_id"]) if row["form_version_id"] is not None else None
+        ),
+    }
+
+
+@router.get("/inspection-form-drafts")
+async def list_drafts(
+    owner: Owner, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_draft_id: str | None = None,
+):
+    await lock_active_tenant(db, owner.tenant_id)
+    params = scope(owner) | {
+        "after": wire_uuid(after_draft_id) if after_draft_id is not None else None,
+        "limit": limit + 1,
+    }
+    rows = (await db.execute(text("""
+        SELECT d.id, d.title, d.revision, p.form_version_id
+        FROM gate2_form_draft d
+        LEFT JOIN gate2_published_form p
+          ON p.draft_id = d.id AND p.draft_revision = d.revision
+          AND p.tenant_id = d.tenant_id AND p.owner_client_id = d.owner_client_id
+        WHERE d.tenant_id = :tenant AND d.owner_client_id = :owner
+          AND (CAST(:after AS uuid) IS NULL OR d.id > CAST(:after AS uuid))
+        ORDER BY d.id
+        LIMIT :limit
+    """), params)).mappings().all()
+    page = rows[:limit]
+    return {
+        "drafts": [draft_summary(row) for row in page],
+        "next_after_draft_id": str(page[-1]["id"]) if len(rows) > limit else None,
+    }
+
+
+@router.get("/inspection-form-drafts/{draft_id}")
+async def read_draft(draft_id: str, owner: Owner, db: Database):
+    await lock_active_tenant(db, owner.tenant_id)
+    params = scope(owner) | {"id": wire_uuid(draft_id)}
+    row = (await db.execute(text("""
+        SELECT d.id, d.title, d.revision, d.rules, p.form_version_id
+        FROM gate2_form_draft d
+        LEFT JOIN gate2_published_form p
+          ON p.draft_id = d.id AND p.draft_revision = d.revision
+          AND p.tenant_id = d.tenant_id AND p.owner_client_id = d.owner_client_id
+        WHERE d.id = :id AND d.tenant_id = :tenant AND d.owner_client_id = :owner
+    """), params)).mappings().one_or_none()
+    if row is None:
+        raise WireError(404, "FORM_DRAFT_NOT_FOUND")
+    return draft_summary(row) | {"rules": row["rules"]}
 
 
 @router.post("/inspection-form-drafts", status_code=201)
