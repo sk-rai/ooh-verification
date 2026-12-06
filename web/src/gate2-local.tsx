@@ -26,6 +26,53 @@ type HistoricalSubmission = {
 }
 type Attempt = { key: string; body: string; apiVersion?: 2 | 3 }
 type Session = { tenant: string; owner: string; token: string }
+type CorrectionStatus = 'pending' | 'expired' | 'revoked' | 'sealed_awaiting_decision' | 'accepted' | 'rejected'
+type CorrectionDecision = {
+  source_submission_id: string
+  follow_up_visit_id: string
+  follow_up_submission_id: string
+  outcome: 'accepted' | 'rejected'
+  reason: string | null
+  decided_by_client_id: string
+  decided_at: string
+}
+type Correction = {
+  status: CorrectionStatus
+  reason: string
+  issued_at: string
+  issued_by_client_id: string
+  follow_up_visit_id: string
+  follow_up_submission_id: string | null
+  expires_at: string
+  decision: CorrectionDecision | null
+  is_current: boolean
+}
+type CorrectionHistory = {
+  source_visit_id: string
+  source_submission_id: string
+  effective_submission_id: string
+  correction: Correction | null
+  attempts: Correction[]
+}
+type CorrectionAttempt = {
+  visit: string
+  followUp?: string
+  key: string
+  body: string
+}
+
+const correctionLabels: Record<CorrectionStatus, string> = {
+  pending: 'Pending',
+  expired: 'Expired',
+  revoked: 'Revoked',
+  sealed_awaiting_decision: 'Awaiting owner decision',
+  accepted: 'Accepted',
+  rejected: 'Rejected',
+}
+
+function correctionRoute(visit: string) {
+  return `/api/v3/inspection-visits/${encodeURIComponent(visit)}/corrections`
+}
 
 class ApiError extends Error {
   constructor(readonly status: number, code: string) {
@@ -58,9 +105,12 @@ function App() {
   const [includeSecondForm, setIncludeSecondForm] = useState(false)
   const [result, setResult] = useState<Assignment>()
   const [review, setReview] = useState<HistoricalSubmission>()
+  const [correctionHistory, setCorrectionHistory] = useState<CorrectionHistory>()
+  const [correctionAttempt, setCorrectionAttempt] = useState<CorrectionAttempt>()
   const [message, setMessage] = useState('')
 
   const storageKey = (s: Session) => `gate2-assignment:${s.tenant}:${s.owner}`
+  const correctionStorageKey = (s: Session) => `gate2-correction:${s.tenant}:${s.owner}`
 
   async function run(action: () => Promise<void>) {
     if (busyRef.current) return
@@ -92,6 +142,7 @@ function App() {
       if (profile.tenant_id !== tenant) throw new ApiError(403, 'TENANT_SCOPE_MISMATCH')
       const active = { tenant, owner: profile.client_id, token }
       const saved = sessionStorage.getItem(storageKey(active))
+      const savedCorrection = sessionStorage.getItem(correctionStorageKey(active))
       const [forms, people] = await Promise.all([
         api<{ versions: Version[] }>('/api/v2/inspection-form-versions', tenant, token),
         api<{ vendors: Vendor[] }>('/api/v2/inspection-assignable-vendors', tenant, token),
@@ -99,6 +150,8 @@ function App() {
       setVersions(forms.versions)
       setVendors(people.vendors)
       setAttempt(saved ? JSON.parse(saved) : undefined)
+      setCorrectionAttempt(savedCorrection ? JSON.parse(savedCorrection) : undefined)
+      setCorrectionHistory(undefined)
     setIncludeSecondForm(false)
       setResult(undefined)
       setReview(undefined)
@@ -145,26 +198,94 @@ function App() {
     }
   }
 
+  async function loadReview(active: Session, visit: string) {
+    setReview(undefined)
+    setCorrectionHistory(undefined)
+    try {
+      const sealed = await api<HistoricalSubmission>(
+        `/api/v3/inspection-visits/${encodeURIComponent(visit)}/submission`,
+        active.tenant,
+        active.token,
+      )
+      setReview(sealed)
+      try {
+        setCorrectionHistory(await api<CorrectionHistory>(
+          correctionRoute(visit), active.tenant, active.token,
+        ))
+      } catch (error) {
+        // A readable v2 submission or a follow-up visit has no correction source view.
+        if (!(error instanceof ApiError && error.status === 404 &&
+              error.message === '404 SEALED_SUBMISSION_NOT_FOUND')) throw error
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setSession(undefined)
+        setReview(undefined)
+        setCorrectionHistory(undefined)
+      }
+      throw error
+    }
+  }
+
   function reviewVisit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!session) return
-    const active = session
     const visit = String(new FormData(event.currentTarget).get('reviewVisit') ?? '').trim()
-    if (!visit) return
+    if (session && visit) {
+      const active = session
+      void run(() => loadReview(active, visit))
+    }
+  }
 
-    void run(async () => {
-      setReview(undefined)
-      try {
-        const sealed = await api<HistoricalSubmission>(
-          `/api/v3/inspection-visits/${encodeURIComponent(visit)}/submission`,
-          active.tenant,
-          active.token,
-        )
-        setReview(sealed)
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 401) setSession(undefined)
-        throw error
+  async function sendCorrection(active: Session, saved: CorrectionAttempt) {
+    const base = correctionRoute(saved.visit)
+    const route = saved.followUp ? `${base}/${encodeURIComponent(saved.followUp)}/decision` : base
+    const request = JSON.parse(saved.body)
+    try {
+      const acknowledgement = await api<Record<string, unknown>>(route, active.tenant, active.token, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': saved.key },
+        body: saved.body,
+      })
+      if (!acknowledgement || acknowledgement.source_submission_id !== request.source_submission_id ||
+          (saved.followUp
+            ? acknowledgement.follow_up_visit_id !== saved.followUp ||
+              acknowledgement.follow_up_submission_id !== request.follow_up_submission_id ||
+              acknowledgement.outcome !== request.outcome
+            : acknowledgement.source_visit_id !== saved.visit ||
+              typeof acknowledgement.visit_id !== 'string' || !acknowledgement.visit_id ||
+              typeof acknowledgement.assignment_id !== 'string' || !acknowledgement.assignment_id ||
+              (acknowledgement.replaces_follow_up_visit_id ?? undefined) !== request.replace_follow_up_visit_id)) {
+        throw new Error('Incomplete correction acknowledgement')
       }
+    } catch (error) {
+      if (error instanceof ApiError && [404, 409, 422].includes(error.status)) {
+        sessionStorage.removeItem(correctionStorageKey(active))
+        setCorrectionAttempt(undefined)
+        if (error.status === 409) await loadReview(active, saved.visit)
+      }
+      if (error instanceof ApiError && error.status === 401) {
+        setSession(undefined)
+        setReview(undefined)
+        setCorrectionHistory(undefined)
+      }
+      throw error
+    }
+    sessionStorage.removeItem(correctionStorageKey(active))
+    setCorrectionAttempt(undefined)
+    await loadReview(active, saved.visit)
+  }
+
+  function startCorrection(body: Record<string, string>, followUp?: string) {
+    if (!session || !correctionHistory || correctionAttempt) return
+    const active = session
+    const visit = correctionHistory.source_visit_id
+    void run(async () => {
+      const saved = { visit, followUp, key: crypto.randomUUID(), body: JSON.stringify({
+        ...body, source_submission_id: correctionHistory.source_submission_id,
+      }) }
+      sessionStorage.setItem(correctionStorageKey(active), JSON.stringify(saved))
+      setCorrectionAttempt(saved)
+      await sendCorrection(active, saved)
     })
   }
 
@@ -195,6 +316,9 @@ function App() {
     })
   }
 
+  const currentCorrection = correctionHistory?.correction
+  const mayReplace = currentCorrection && ['expired', 'revoked', 'rejected'].includes(currentCorrection.status)
+
   return <main style={{ maxWidth: '44rem', margin: '3rem auto', padding: '0 1rem', fontFamily: 'system-ui' }}>
     <h1>Inspection assignments</h1>
     {!session ? <form onSubmit={signIn}>
@@ -203,7 +327,7 @@ function App() {
       <p><label>Password <input name="password" type="password" autoComplete="current-password" required /></label></p>
       <button disabled={busy}>Sign in</button>
     </form> : <>
-      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setReview(undefined); setMessage('') }}>
+      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setReview(undefined); setCorrectionHistory(undefined); setCorrectionAttempt(undefined); setMessage('') }}>
         Sign out
       </button>
       {attempt ? <p><button disabled={busy} onClick={() => void run(() => send(session, attempt))}>
@@ -246,6 +370,71 @@ function App() {
         <p><label>Visit ID <input name="reviewVisit" required /></label></p>
         <button disabled={busy}>Load sealed submission</button>
       </form>
+      {correctionAttempt && <p>
+        <button disabled={busy} onClick={() => {
+          if (session) {
+            const active = session
+            void run(() => sendCorrection(active, correctionAttempt))
+          }
+        }}>Retry saved correction request</button>
+      </p>}
+      {correctionHistory && <section aria-labelledby="correction-history">
+        <h3 id="correction-history">Correction history</h3>
+        <p>Effective submission: <strong>{correctionHistory.effective_submission_id}</strong></p>
+        {correctionHistory.attempts.length > 0 && <ol>
+          {correctionHistory.attempts.map(attempt => <li key={attempt.follow_up_visit_id}>
+            <p><strong>{correctionLabels[attempt.status]}</strong>{attempt.is_current && ' (current)'}</p>
+            <p>{attempt.reason}</p>
+            <p>Follow-up visit: {attempt.follow_up_visit_id}</p>
+            <p>Issued by {attempt.issued_by_client_id} on {attempt.issued_at}</p>
+            {attempt.status === 'pending' && <p>Expires: {attempt.expires_at}</p>}
+            {attempt.decision && <p>
+              Decision by {attempt.decision.decided_by_client_id} on {attempt.decision.decided_at}
+              {attempt.decision.reason && <> — {attempt.decision.reason}</>}
+            </p>}
+            {attempt.follow_up_submission_id && <button type="button" disabled={busy} onClick={() => {
+              if (session) {
+                const active = session
+                void run(() => loadReview(active, attempt.follow_up_visit_id))
+              }
+            }}>View follow-up seal</button>}
+          </li>)}
+        </ol>}
+        {!correctionAttempt && (!currentCorrection || mayReplace) &&
+          <form key={correctionHistory.source_visit_id} onSubmit={event => {
+            event.preventDefault()
+            const reason = String(new FormData(event.currentTarget).get('reason') ?? '').trim()
+            if (!reason) return
+            startCorrection(currentCorrection
+              ? { reason, replace_follow_up_visit_id: currentCorrection.follow_up_visit_id }
+              : { reason })
+          }}>
+            <p><label>Correction reason <textarea name="reason" maxLength={1000} required /></label></p>
+            <button disabled={busy}>{mayReplace ? 'Issue replacement' : 'Request correction'}</button>
+          </form>}
+        {!correctionAttempt && currentCorrection?.status === 'sealed_awaiting_decision' &&
+          currentCorrection.follow_up_submission_id &&
+          <form onSubmit={event => {
+            event.preventDefault()
+            const submitter = (event.nativeEvent as SubmitEvent).submitter
+            const outcome = submitter?.getAttribute('value')
+            const followUpSubmission = currentCorrection.follow_up_submission_id
+            if (!followUpSubmission || (outcome !== 'accepted' && outcome !== 'rejected')) return
+            const reason = String(new FormData(event.currentTarget).get('rejectionReason') ?? '').trim()
+            if (outcome === 'rejected' && !reason) {
+              setMessage('Enter a rejection reason.')
+              return
+            }
+            startCorrection({
+              follow_up_submission_id: followUpSubmission, outcome,
+              ...(outcome === 'rejected' ? { reason } : {}),
+            }, currentCorrection.follow_up_visit_id)
+          }}>
+            <p><label>Rejection reason <textarea name="rejectionReason" maxLength={1000} /></label></p>
+            <button disabled={busy} value="accepted">Accept correction</button>{' '}
+            <button disabled={busy} value="rejected">Reject correction</button>
+          </form>}
+      </section>}
       {review && <div aria-live="polite">
         <h3>Sealed submission</h3>
         <dl>
