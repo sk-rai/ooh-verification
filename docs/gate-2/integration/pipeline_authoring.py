@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -66,8 +66,28 @@ class MultiDocumentAssignment(WireModel):
 class CorrectionRequest(WireModel):
     source_submission_id: str
     reason: str = Field(min_length=1, max_length=1000)
+    replace_follow_up_visit_id: str | None = None
 
     _uuid_fields = field_validator("source_submission_id")(uuid_text)
+
+    @field_validator("replace_follow_up_visit_id")
+    @classmethod
+    def validate_replacement_id(cls, value):
+        return uuid_text(value) if value is not None else None
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class CorrectionDecisionRequest(WireModel):
+    source_submission_id: str
+    follow_up_submission_id: str
+    outcome: Literal["accepted", "rejected"]
+    reason: str | None = Field(default=None, min_length=1, max_length=1000)
+
+    _uuid_fields = field_validator("source_submission_id", "follow_up_submission_id")(uuid_text)
 
     @field_validator("reason", mode="before")
     @classmethod
@@ -481,19 +501,37 @@ async def lock_correction_vendor(db, params):
             raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
 
 
+def correction_decision_response(row):
+    return {
+        "source_submission_id": str(row["source_submission_id"]),
+        "follow_up_visit_id": str(row["follow_up_visit_id"]),
+        "follow_up_submission_id": str(row["follow_up_submission_id"]),
+        "outcome": row["outcome"],
+        "reason": row["reason"],
+        "decided_by_client_id": str(row["decided_by_client_id"]),
+        "decided_at": utc_timestamp(row["decided_at"]),
+    }
+
+
 @multi_authoring_router.get("/inspection-visits/{visit_id}/corrections")
 async def read_correction_status(visit_id: str, owner: Owner, db: Database):
-    """Show the linked follow-up without changing the original effective seal."""
+    """Read the original and its ordered attempts from one database snapshot."""
     await lock_active_tenant(db, owner.tenant_id)
     params = scope(owner) | {"visit": wire_uuid(visit_id)}
-    row = (await db.execute(text("""
-        SELECT original.id AS source_submission_id, c.reason, c.issued_at,
-               c.issued_by_client_id, follow_up.id AS follow_up_visit_id,
+    rows = (await db.execute(text("""
+        SELECT original.id AS source_submission_id, slot.current_follow_up_visit_id,
+               c.reason, c.issued_at, c.issued_by_client_id,
+               follow_up.id AS follow_up_visit_id,
                follow_up.assignment_id AS follow_up_assignment_id,
-               follow_up.expires_at, accepted.id AS follow_up_submission_id,
+               follow_up.expires_at, sealed.id AS follow_up_submission_id,
+               decision.outcome, decision.reason AS decision_reason,
+               decision.decided_by_client_id, decision.decided_at,
+               retirement.cause AS retirement_cause,
                CASE
                    WHEN c.follow_up_visit_id IS NULL THEN NULL
-                   WHEN accepted.id IS NOT NULL THEN 'sealed_awaiting_decision'
+                   WHEN decision.outcome IS NOT NULL THEN decision.outcome
+                   WHEN retirement.cause IS NOT NULL THEN retirement.cause
+                   WHEN sealed.id IS NOT NULL THEN 'sealed_awaiting_decision'
                    WHEN follow_up.revoked_at IS NOT NULL THEN 'revoked'
                    WHEN clock_timestamp() > follow_up.expires_at THEN 'expired'
                    ELSE 'pending'
@@ -503,28 +541,41 @@ async def read_correction_status(visit_id: str, owner: Owner, db: Database):
           ON original.visit_id = source.id AND original.sealed
         JOIN inspection_workflow_version w
           ON w.id = source.workflow_version_id AND w.multi_document_submission
+        LEFT JOIN inspection_correction_slot slot
+          ON slot.source_submission_id = original.id
+          AND slot.tenant_id = source.tenant_id AND slot.owner_client_id = source.owner_client_id
         LEFT JOIN inspection_correction_link c
           ON c.source_submission_id = original.id AND c.source_visit_id = source.id
           AND c.tenant_id = source.tenant_id AND c.owner_client_id = source.owner_client_id
         LEFT JOIN inspection_visit follow_up
           ON follow_up.id = c.follow_up_visit_id AND follow_up.tenant_id = c.tenant_id
           AND follow_up.owner_client_id = c.owner_client_id
-        LEFT JOIN inspection_visit_submission accepted
-          ON accepted.visit_id = follow_up.id AND accepted.sealed
+        LEFT JOIN inspection_visit_submission sealed
+          ON sealed.visit_id = follow_up.id AND sealed.sealed
+        LEFT JOIN inspection_correction_decision decision
+          ON decision.follow_up_visit_id = follow_up.id
+        LEFT JOIN inspection_correction_retirement retirement
+          ON retirement.follow_up_visit_id = follow_up.id
         WHERE source.id = :visit AND source.tenant_id = :tenant
           AND source.owner_client_id = :owner
           AND NOT EXISTS (
               SELECT 1 FROM inspection_correction_link parent
               WHERE parent.follow_up_visit_id = source.id
           )
-    """), params)).mappings().one_or_none()
-    if row is None:
+        ORDER BY c.issued_at, c.follow_up_visit_id
+    """), params)).mappings().all()
+    if not rows:
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
 
-    source_submission_id = str(row["source_submission_id"])
-    correction = None
-    if row["follow_up_visit_id"] is not None:
-        correction = {
+    source_submission_id = str(rows[0]["source_submission_id"])
+    effective = source_submission_id
+    current = None
+    attempts = []
+    for row in rows:
+        if row["follow_up_visit_id"] is None:
+            continue
+        is_current = row["follow_up_visit_id"] == row["current_follow_up_visit_id"]
+        attempt = {
             "status": row["status"],
             "reason": row["reason"],
             "issued_at": utc_timestamp(row["issued_at"]),
@@ -536,13 +587,166 @@ async def read_correction_status(visit_id: str, owner: Owner, db: Database):
                 str(row["follow_up_submission_id"])
                 if row["follow_up_submission_id"] is not None else None
             ),
+            "retirement_cause": row["retirement_cause"],
+            "decision": None,
+            "is_current": is_current,
         }
+        if row["outcome"] is not None:
+            attempt["decision"] = correction_decision_response(dict(row) | {
+                "reason": row["decision_reason"],
+            })
+        attempts.append(attempt)
+        if is_current:
+            current = attempt
+        if row["outcome"] == "accepted":
+            effective = attempt["follow_up_submission_id"]
+
     return {
         "source_visit_id": visit_id,
         "source_submission_id": source_submission_id,
-        "effective_submission_id": source_submission_id,
-        "correction": correction,
+        "effective_submission_id": effective,
+        "correction": current,
+        "attempts": attempts,
     }
+
+
+@multi_authoring_router.post(
+    "/inspection-visits/{visit_id}/corrections/{follow_up_visit_id}/decision", status_code=201,
+)
+async def decide_correction(
+    visit_id: str, follow_up_visit_id: str, body: CorrectionDecisionRequest,
+    owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    if (body.outcome == "rejected") != (body.reason is not None):
+        raise WireError(422, "INVALID_REQUEST")
+    params = scope(owner) | {
+        "source_visit": wire_uuid(visit_id),
+        "source_submission": UUID(body.source_submission_id),
+        "follow_up": wire_uuid(follow_up_visit_id),
+        "follow_up_submission": UUID(body.follow_up_submission_id),
+        "outcome": body.outcome,
+        "reason": body.reason,
+        "key": idempotency_key,
+    }
+    await lock_active_tenant(db, owner.tenant_id)
+    await db.execute(text("""
+        SELECT client_id FROM clients
+        WHERE client_id = :owner AND tenant_id = :tenant FOR UPDATE
+    """), params)
+    await load_correction_source(db, params)
+
+    linked = await db.scalar(text("""
+        SELECT 1 FROM inspection_correction_link
+        WHERE follow_up_visit_id = :follow_up AND source_submission_id = :source_submission
+          AND source_visit_id = :source_visit AND tenant_id = :tenant AND owner_client_id = :owner
+    """), params)
+    if linked is None:
+        raise WireError(404, "CORRECTION_ATTEMPT_NOT_FOUND")
+
+    stored = (await db.execute(text("""
+        SELECT * FROM inspection_correction_decision
+        WHERE tenant_id = :tenant AND owner_client_id = :owner AND attempt_key = :key
+    """), params)).mappings().one_or_none()
+    if stored is not None:
+        fields = ("source_submission_id", "follow_up_visit_id", "follow_up_submission_id",
+                  "outcome", "reason")
+        if tuple(stored[field] for field in fields) != (
+            params["source_submission"], params["follow_up"], params["follow_up_submission"],
+            body.outcome, body.reason,
+        ):
+            raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
+        return correction_decision_response(stored)
+
+    current = await db.scalar(text("""
+        SELECT current_follow_up_visit_id FROM inspection_correction_slot
+        WHERE source_submission_id = :source_submission
+          AND tenant_id = :tenant AND owner_client_id = :owner
+        FOR UPDATE
+    """), params)
+    if current != params["follow_up"]:
+        raise WireError(409, "CORRECTION_ATTEMPT_STALE")
+
+    decided = await db.scalar(text("""
+        SELECT outcome FROM inspection_correction_decision
+        WHERE follow_up_visit_id = :follow_up
+    """), params)
+    if decided is not None:
+        raise WireError(409, "CORRECTION_ALREADY_DECIDED")
+
+    await db.execute(text("""
+        SELECT id FROM inspection_visit
+        WHERE id = :follow_up AND tenant_id = :tenant AND owner_client_id = :owner
+        FOR UPDATE
+    """), params)
+    sealed = await db.scalar(text("""
+        SELECT id FROM inspection_visit_submission WHERE visit_id = :follow_up AND sealed
+    """), params)
+    if sealed is None:
+        raise WireError(409, "CORRECTION_FOLLOW_UP_NOT_SEALED")
+    if sealed != params["follow_up_submission"]:
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    decision = (await db.execute(text("""
+        INSERT INTO inspection_correction_decision
+            (follow_up_visit_id, source_submission_id, tenant_id, owner_client_id,
+             follow_up_submission_id, decided_by_client_id, outcome, reason, attempt_key)
+        VALUES (:follow_up, :source_submission, :tenant, :owner, :follow_up_submission,
+                :owner, :outcome, :reason, :key)
+        RETURNING *
+    """), params)).mappings().one()
+    response = correction_decision_response(decision)
+    await db.commit()
+    return response
+
+
+async def retire_correction_attempt(db, params, current):
+    """Fence an expired visit or record its terminal outcome before slot advancement."""
+    previous = params | {"previous": current}
+    visit = (await db.execute(text("""
+        SELECT revoked_at, expires_at, submitted_at
+        FROM inspection_visit
+        WHERE id = :previous AND tenant_id = :tenant AND owner_client_id = :owner
+        FOR UPDATE
+    """), previous)).mappings().one()
+
+    # Read the seal and decision after taking the visit lock used by submit.
+    sealed = await db.scalar(text("""
+        SELECT id FROM inspection_visit_submission WHERE visit_id = :previous AND sealed
+    """), previous)
+    decision = await db.scalar(text("""
+        SELECT outcome FROM inspection_correction_decision
+        WHERE follow_up_visit_id = :previous AND source_submission_id = :source_submission
+          AND tenant_id = :tenant AND owner_client_id = :owner
+    """), previous)
+    if decision == "accepted":
+        raise WireError(409, "CORRECTION_ALREADY_ACCEPTED")
+    if sealed is not None or visit["submitted_at"] is not None:
+        if sealed is None or decision != "rejected":
+            raise WireError(409, "CORRECTION_AWAITING_DECISION")
+        cause = "rejected"
+    elif visit["revoked_at"] is not None:
+        cause = "expired" if visit["revoked_at"] > visit["expires_at"] else "revoked"
+    else:
+        fenced = await db.scalar(text("""
+            UPDATE inspection_visit SET revoked_at = clock_timestamp()
+            WHERE id = :previous AND tenant_id = :tenant AND owner_client_id = :owner
+              AND revoked_at IS NULL AND submitted_at IS NULL
+              AND expires_at < clock_timestamp()
+            RETURNING id
+        """), previous)
+        if fenced is None:
+            raise WireError(409, "CORRECTION_FOLLOW_UP_OPEN")
+        cause = "expired"
+
+    await db.execute(text("""
+        INSERT INTO inspection_correction_retirement
+            (follow_up_visit_id, source_submission_id, tenant_id, owner_client_id, cause)
+        VALUES (:previous, :source_submission, :tenant, :owner, :cause)
+    """), previous | {"cause": cause})
 
 
 @multi_authoring_router.post("/inspection-visits/{visit_id}/corrections", status_code=201)
@@ -573,19 +777,29 @@ async def issue_correction(
         WHERE tenant_id = :tenant AND owner_client_id = :owner AND attempt_key = :key
     """), params)).mappings().one_or_none()
     if stored is not None:
-        if (stored["source_visit_id"], stored["source_submission_id"], stored["reason"]) != (
+        if (
+            stored["source_visit_id"], stored["source_submission_id"], stored["reason"],
+            stored["issuance_response"].get("replaces_follow_up_visit_id"),
+        ) != (
             params["source_visit"], params["source_submission"], body.reason,
+            body.replace_follow_up_visit_id,
         ):
             raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
         return stored["issuance_response"]
 
-    already_issued = await db.scalar(text("""
-        SELECT 1 FROM inspection_correction_link
-        WHERE source_submission_id = :source_submission AND source_visit_id = :source_visit
+    current = await db.scalar(text("""
+        SELECT current_follow_up_visit_id FROM inspection_correction_slot
+        WHERE source_submission_id = :source_submission
           AND tenant_id = :tenant AND owner_client_id = :owner
+        FOR UPDATE
     """), params)
-    if already_issued is not None:
+    replacement_target = body.replace_follow_up_visit_id
+    if current is not None and replacement_target is None:
         raise WireError(409, "CORRECTION_ALREADY_ISSUED")
+    if replacement_target is not None and (
+        current is None or replacement_target != str(current)
+    ):
+        raise WireError(409, "CORRECTION_ATTEMPT_STALE")
 
     issued = (await db.execute(text("""
         SELECT d.id AS source_document, d.form_version_id AS version,
@@ -611,6 +825,8 @@ async def issue_correction(
 
     params["vendor"] = source["vendor_id"]
     await lock_correction_vendor(db, params)
+    if current is not None:
+        await retire_correction_attempt(db, params, current)
     documents = [
         dict(row) | {"document": uuid4(), "requirement": uuid4()}
         for row in issued
@@ -620,6 +836,8 @@ async def issue_correction(
         "source_visit_id": visit_id,
         "source_submission_id": body.source_submission_id,
     }
+    if replacement_target is not None:
+        response["replaces_follow_up_visit_id"] = replacement_target
     await db.execute(text("""
         INSERT INTO inspection_correction_link
             (source_submission_id, source_visit_id, follow_up_visit_id,
@@ -630,5 +848,18 @@ async def issue_correction(
     """), params | {
         "follow_up": UUID(response["visit_id"]), "response": json.dumps(response),
     })
+    slot_params = params | {"follow_up": UUID(response["visit_id"])}
+    if current is None:
+        await db.execute(text("""
+            INSERT INTO inspection_correction_slot
+                (source_submission_id, tenant_id, owner_client_id, current_follow_up_visit_id)
+            VALUES (:source_submission, :tenant, :owner, :follow_up)
+        """), slot_params)
+    else:
+        await db.execute(text("""
+            UPDATE inspection_correction_slot SET current_follow_up_visit_id = :follow_up
+            WHERE source_submission_id = :source_submission
+              AND tenant_id = :tenant AND owner_client_id = :owner
+        """), slot_params)
     await db.commit()
     return response
