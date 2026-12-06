@@ -57,3 +57,39 @@ Privileged authoring and lifecycle corrections require separate scope and
 acceptance checks. Regular Android integration and hosted acceptance are
 deferred. The signed Play upgrade remains a separate Gate 1 item. The
 industry inspection research workstream remains parked pending approval.
+
+## Local correction and report acceptance
+
+Final tested backend and local web SHA:
+`e284a110112ea39a0581376917f9f89306bfeffa`.
+
+- Migration `031` added immutable, tenant- and owner-scoped correction issuance.
+  Migration `032` preserved existing issuance rows and replay results, backfilled
+  current-attempt slots, and added immutable owner decisions and retirement records.
+- The local owner flow can issue a linked follow-up, reject and replace an attempt,
+  and explicitly accept a sealed follow-up. Only acceptance changes the effective
+  result. The original and all follow-up seals and their evidence remain readable.
+- Local PostgreSQL tests covered issuance contention, rollback, eligibility races,
+  submit versus replacement, storage admission, and restricted-role issuance,
+  rejection, replacement after rejection, acceptance, and replay.
+- The owner report defaults to the effective seal. An explicit `submission_id`
+  selects the original or a linked sealed follow-up. The browser verified all three
+  views, their issued document order, and clearing the report on sign-out.
+- The browser recovered a lost issuance acknowledgement with the same route, body,
+  and key. Decision replay was verified at the API. The normal web build matched
+  the pre-change baseline byte for byte.
+
+The final sweep ran v2 transport, evidence, authoring, submission and replay,
+and the v3 publication-to-correction-and-report regression. Local report directory:
+`/home/lynksavvy/tc-pipeline-8003/gate2-v3-final-sweep.B70StY`. The concurrency,
+storage, runtime and browser checks were separate runs.
+
+## Deferred work after local acceptance
+
+Regular Android integration, v3 Android acceptance, hosted acceptance, and the
+signed Play upgrade remain separate. The local owner page has no revoke action.
+Browser lost-decision acknowledgement and expired-visit fencing under restricted
+runtime credentials were not part of the final acceptance run. The report provides
+sealed values and evidence references. PDF, email and photo delivery are outside
+this slice. Privileged authoring remains a separate roadmap item. The industry
+inspection research is parked pending explicit approval.
