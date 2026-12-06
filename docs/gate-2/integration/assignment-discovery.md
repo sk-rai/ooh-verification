@@ -31,4 +31,6 @@ Seed a fresh open synthetic vendor and pinned workflow through the disposable fi
 
 ## Remaining scope
 
+For the later local authoring and multi-document results, see the [Gate 2 two-document checkpoint](multi-document-checkpoint.md).
+
 The route supplies identifiers for assignment selection. Form authoring and tenant-scoped draft publishing and assignment creation remain separate backend work. Android still needs normal navigation, durable editable drafts, and outbox integration. Multi-document submissions, privileged authoring, lifecycle corrections, and production deployment are outside this checkpoint.
