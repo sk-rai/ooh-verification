@@ -54,6 +54,13 @@ async def check_correction_lifecycle(client, *, owner, vendor, scope, visit_path
         }
 
     original_review = check(await client.get(visit_path + "/submission", headers=owner), 200)
+    report_path = visit_path + "/report"
+    initial_report = check(await client.get(report_path, headers=owner), 200)
+    assert initial_report["source_submission_id"] == original_id
+    assert initial_report["effective_submission_id"] == original_id
+    assert initial_report["selected_submission"] == original_review
+    assert initial_report["correction_attempts"] == []
+    assert (await client.get(report_path, headers=vendor)).status_code == 403
     assert (await history(original_id))["attempts"] == []
 
     issue_body = {"source_submission_id": original_id, "reason": "Verify the original finding"}
@@ -104,6 +111,13 @@ async def check_correction_lifecycle(client, *, owner, vendor, scope, visit_path
 
     second_seal = await seal(second)
     assert (await history(original_id))["correction"]["status"] == "sealed_awaiting_decision"
+    waiting_report = check(await client.get(report_path, headers=owner), 200)
+    assert waiting_report["effective_submission_id"] == original_id
+    assert waiting_report["selected_submission"] == original_review
+    assert [attempt["status"] for attempt in waiting_report["correction_attempts"]] == [
+        "rejected", "sealed_awaiting_decision",
+    ]
+    print("PASS default report keeps the original seal until owner acceptance")
     accept_headers = keyed()
     accept_body = decision_body(second_seal, "accepted")
     approval = check(await client.post(decision_path(second), headers=accept_headers, json=accept_body), 201)
@@ -121,6 +135,37 @@ async def check_correction_lifecycle(client, *, owner, vendor, scope, visit_path
 
     effective = await history(second_seal["submission_id"])
     assert effective["correction"]["decision"] == approval
+    default_report = check(await client.get(report_path, headers=owner), 200)
+    assert default_report["source_submission_id"] == original_id
+    assert default_report["effective_submission_id"] == second_seal["submission_id"]
+    assert default_report["selected_submission"]["submission_id"] == second_seal["submission_id"]
+    assert default_report["selected_submission"]["manifest_digest"] == second_seal["manifest_digest"]
+    assert [doc["ordinal"] for doc in default_report["selected_submission"]["documents"]] == [1, 2]
+    assert [doc["form_version_id"] for doc in default_report["selected_submission"]["documents"]] == pins
+
+    original_report = check(await client.get(
+        report_path, headers=owner, params={"submission_id": original_id},
+    ), 200)
+    assert original_report["effective_submission_id"] == second_seal["submission_id"]
+    assert original_report["selected_submission"] == original_review
+
+    rejected_report = check(await client.get(
+        report_path, headers=owner, params={"submission_id": first_seal["submission_id"]},
+    ), 200)
+    rejected_review = check(await client.get(
+        f"/api/v3/inspection-visits/{first['visit_id']}/submission", headers=owner,
+    ), 200)
+    assert rejected_report["selected_submission"] == rejected_review
+    assert rejected_report["effective_submission_id"] == second_seal["submission_id"]
+    assert [attempt["status"] for attempt in rejected_report["correction_attempts"]] == [
+        "rejected", "accepted",
+    ]
+
+    check(await client.get(report_path, headers=owner, params={"submission_id": str(uuid4())}),
+          404, "SEALED_SUBMISSION_NOT_FOUND")
+    check(await client.get(report_path, headers=owner, params={"submission_id": "bad-id"}),
+          422, "INVALID_REQUEST")
+    print("PASS default report follows acceptance and explicit seal selection remains stable")
     assert [
         (item["follow_up_visit_id"], item["status"], item["retirement_cause"], item["is_current"])
         for item in effective["attempts"]

@@ -610,6 +610,48 @@ async def read_correction_status(visit_id: str, owner: Owner, db: Database):
     }
 
 
+@multi_authoring_router.get("/inspection-visits/{visit_id}/report")
+async def report_submission(
+    visit_id: str, owner: Owner, db: Database, submission_id: str | None = None,
+):
+    """Select an owner-authorized immutable seal for the consolidated report."""
+    if submission_id is not None:
+        wire_uuid(submission_id)
+
+    original = await review_submission(visit_id, owner, db)
+    original_id = original["submission_id"]
+    try:
+        history = await read_correction_status(visit_id, owner, db)
+    except WireError as error:
+        # Standalone v2 visits and directly opened follow-ups have no source history.
+        if (error.status, error.detail["code"]) != (404, "SEALED_SUBMISSION_NOT_FOUND"):
+            raise
+        history = {"effective_submission_id": original_id, "attempts": []}
+
+    effective_id = history["effective_submission_id"]
+    selected_id = submission_id if submission_id is not None else effective_id
+    selected = original
+    if selected_id != original_id:
+        attempt = next(
+            (entry for entry in history["attempts"]
+             if entry["follow_up_submission_id"] == selected_id),
+            None,
+        )
+        if attempt is None:
+            raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+        selected = await review_submission(attempt["follow_up_visit_id"], owner, db)
+        if selected["submission_id"] != selected_id:
+            raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    return {
+        "source_visit_id": visit_id,
+        "source_submission_id": original_id,
+        "effective_submission_id": effective_id,
+        "selected_submission": selected,
+        "correction_attempts": history["attempts"],
+    }
+
+
 @multi_authoring_router.post(
     "/inspection-visits/{visit_id}/corrections/{follow_up_visit_id}/decision", status_code=201,
 )
