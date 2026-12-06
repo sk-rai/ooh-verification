@@ -54,6 +54,13 @@ type CorrectionHistory = {
   correction: Correction | null
   attempts: Correction[]
 }
+type InspectionReport = {
+  source_visit_id: string
+  source_submission_id: string
+  effective_submission_id: string
+  selected_submission: HistoricalSubmission
+  correction_attempts: Correction[]
+}
 type CorrectionAttempt = {
   visit: string
   followUp?: string
@@ -105,6 +112,7 @@ function App() {
   const [includeSecondForm, setIncludeSecondForm] = useState(false)
   const [result, setResult] = useState<Assignment>()
   const [review, setReview] = useState<HistoricalSubmission>()
+  const [report, setReport] = useState<InspectionReport>()
   const [correctionHistory, setCorrectionHistory] = useState<CorrectionHistory>()
   const [correctionAttempt, setCorrectionAttempt] = useState<CorrectionAttempt>()
   const [message, setMessage] = useState('')
@@ -199,6 +207,7 @@ function App() {
   }
 
   async function loadReview(active: Session, visit: string) {
+    setReport(undefined)
     setReview(undefined)
     setCorrectionHistory(undefined)
     try {
@@ -225,6 +234,31 @@ function App() {
       }
       throw error
     }
+  }
+
+  function openReport(visit: string, submissionId?: string) {
+    if (!session) return
+    const active = session
+    const path = `/api/v3/inspection-visits/${encodeURIComponent(visit)}/report`
+    const query = submissionId ? `?${new URLSearchParams({ submission_id: submissionId })}` : ''
+    void run(async () => {
+      try {
+        const loaded = await api<InspectionReport>(path + query, active.tenant, active.token)
+        if (loaded.source_visit_id !== visit ||
+            loaded.selected_submission.submission_id !== (submissionId ?? loaded.effective_submission_id)) {
+          throw new Error('Unexpected report selection')
+        }
+        setReport(loaded)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setSession(undefined)
+          setReview(undefined)
+          setCorrectionHistory(undefined)
+          setReport(undefined)
+        }
+        throw error
+      }
+    })
   }
 
   function reviewVisit(event: FormEvent<HTMLFormElement>) {
@@ -316,6 +350,7 @@ function App() {
     })
   }
 
+  const viewedSubmission = report?.selected_submission ?? review
   const currentCorrection = correctionHistory?.correction
   const mayReplace = currentCorrection && ['expired', 'revoked', 'rejected'].includes(currentCorrection.status)
 
@@ -327,7 +362,7 @@ function App() {
       <p><label>Password <input name="password" type="password" autoComplete="current-password" required /></label></p>
       <button disabled={busy}>Sign in</button>
     </form> : <>
-      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setReview(undefined); setCorrectionHistory(undefined); setCorrectionAttempt(undefined); setMessage('') }}>
+      <button disabled={busy} onClick={() => { setSession(undefined); setResult(undefined); setReview(undefined); setReport(undefined); setCorrectionHistory(undefined); setCorrectionAttempt(undefined); setMessage('') }}>
         Sign out
       </button>
       {attempt ? <p><button disabled={busy} onClick={() => void run(() => send(session, attempt))}>
@@ -435,15 +470,50 @@ function App() {
             <button disabled={busy} value="rejected">Reject correction</button>
           </form>}
       </section>}
-      {review && <div aria-live="polite">
-        <h3>Sealed submission</h3>
+      {review && !report && <p>
+        <button type="button" disabled={busy} onClick={() => openReport(review.visit_id)}>
+          Open report
+        </button>
+      </p>}
+      {report && <section aria-labelledby="inspection-report">
+        <h3 id="inspection-report">Inspection report</h3>
+        <p>Viewed submission: <strong>{report.selected_submission.submission_id}</strong></p>
+        <p>Effective submission: <strong>{report.effective_submission_id}</strong></p>
+        <p>
+          {report.selected_submission.submission_id === report.effective_submission_id
+            ? 'Viewing the effective seal.'
+            : 'Viewing a historical seal.'}
+        </p>
+        <p><label>Report seal{' '}
+          <select
+            value={report.selected_submission.submission_id}
+            disabled={busy}
+            onChange={event => openReport(report.source_visit_id, event.target.value)}
+          >
+            <option value={report.source_submission_id}>Original submission</option>
+            {report.correction_attempts.map(attempt => attempt.follow_up_submission_id &&
+              <option key={attempt.follow_up_visit_id} value={attempt.follow_up_submission_id}>
+                Follow-up {attempt.follow_up_visit_id} — {correctionLabels[attempt.status]}
+              </option>,
+            )}
+          </select>
+        </label></p>
+        <button type="button" disabled={busy} onClick={() => openReport(report.source_visit_id)}>
+          Show effective seal
+        </button>{' '}
+        <button type="button" disabled={busy} onClick={() => setReport(undefined)}>
+          Close report
+        </button>
+      </section>}
+      {viewedSubmission && <div aria-live="polite">
+        <h3>{report ? 'Report documents' : 'Sealed submission'}</h3>
         <dl>
-          <dt>Visit</dt><dd>{review.visit_id}</dd>
-          <dt>Submission</dt><dd>{review.submission_id}</dd>
-          <dt>Accepted revision</dt><dd>{review.accepted_revision}</dd>
-          <dt>Submitted at</dt><dd>{review.submitted_at}</dd>
+          <dt>Visit</dt><dd>{viewedSubmission.visit_id}</dd>
+          <dt>Submission</dt><dd>{viewedSubmission.submission_id}</dd>
+          <dt>Accepted revision</dt><dd>{viewedSubmission.accepted_revision}</dd>
+          <dt>Submitted at</dt><dd>{viewedSubmission.submitted_at}</dd>
         </dl>
-        <ol>{review.documents.map(document => <li key={document.document_instance_id}>
+        <ol>{viewedSubmission.documents.map(document => <li key={document.document_instance_id}>
           <h4>{document.title ?? `Document ${document.ordinal}`}</h4>
           <dl>
             <dt>Pinned form version</dt><dd>{document.form_version_id}</dd>
