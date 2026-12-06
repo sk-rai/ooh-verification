@@ -88,9 +88,30 @@ class Submission(WireModel):
     )(uuid_text)
 
 
+class SubmissionDocument(WireModel):
+    document_instance_id: str
+    rule_version: int = Field(ge=1, le=1)
+    answers: Answers
+    evidence: list[EvidenceReference] = Field(max_length=64)
+
+    _uuid_fields = field_validator("document_instance_id")(uuid_text)
+
+
+class MultiDocumentSubmission(WireModel):
+    profile: Literal["tc-inspection-semantics-v1"]
+    owner_client_id: str
+    assignment_id: str
+    generation: int = Field(ge=1, le=MAX_GENERATION)
+    expected_revision: int = Field(ge=0)
+    submit_key: str = Field(min_length=1, max_length=128)
+    documents: list[SubmissionDocument] = Field(min_length=2, max_length=2)
+
+    _uuid_fields = field_validator("owner_client_id", "assignment_id")(uuid_text)
+
+
 @dataclass(frozen=True)
 class SubmissionAttempt:
-    request: Submission
+    request: Submission | MultiDocumentSubmission
     digest: str
 
 
@@ -119,7 +140,10 @@ def check_unicode(value):
             check_unicode(item)
 
 
-def parse_submission(body: bytes, content_encoding: str = "identity") -> SubmissionAttempt:
+def parse_submission(
+    body: bytes, content_encoding: str = "identity", *,
+    model: type[Submission] | type[MultiDocumentSubmission] = Submission,
+) -> SubmissionAttempt:
     if content_encoding.lower().strip() != "identity":
         raise WireError(422, "INVALID_REQUEST")
     if len(body) > MAX_REQUEST_BYTES:
@@ -134,7 +158,7 @@ def parse_submission(body: bytes, content_encoding: str = "identity") -> Submiss
     except (ValueError, RecursionError) as error:
         raise WireError(400, "INVALID_JSON") from error
     try:
-        request = Submission.model_validate(decoded)
+        request = model.model_validate(decoded)
     except ValidationError as error:
         raise WireError(422, "INVALID_REQUEST") from error
     return SubmissionAttempt(request, sha256(body).hexdigest())

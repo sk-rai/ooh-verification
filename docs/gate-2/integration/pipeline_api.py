@@ -23,7 +23,8 @@ from pipeline_authoring import client_profile_router, multi_authoring_router, ro
 from pipeline_evidence import evaluate_submission
 from pipeline_transport import (
     IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
-    parse_submission, negotiated_capabilities, require_same_attempt, uuid_text,
+    MultiDocumentSubmission, Submission, parse_submission,
+    negotiated_capabilities, require_same_attempt, uuid_text,
 )
 from app.schemas.inspection_capture import InspectionCaptureFinalize, InspectionCaptureRequest
 
@@ -230,24 +231,30 @@ async def load_multi_document_package(
     visit = await authorized_visit(db, actor, visit_id, owner_client_id, assignment_id, generation)
     await check_open_visit(db, visit)
     rows = await require_multi_document_package(db, visit)
+    documents = multi_document_packages(visit, rows)
+    required = list(dict.fromkeys(
+        capability
+        for document in documents
+        for capability in document["package"]["required_capabilities"]
+    ))
+    negotiated_capabilities(required, client_capability or [])
+    return {"profile": PROFILE, "revision": visit.revision,
+            "expires_at": utc_timestamp(visit.expires_at), "documents": documents}
+
+
+def multi_document_packages(visit, rows):
     identity = {
         "tenant_id": str(visit.tenant_id), "owner_client_id": str(visit.owner_client_id),
         "vendor_id": visit.vendor_id, "visit_id": str(visit.id),
         "assignment_id": str(visit.assignment_id), "generation": visit.generation,
     }
-    documents = []
-    required = {}
-    for row in rows:
-        semantic = row["definition"]["gate2_pipeline"]
-        required.update(dict.fromkeys(semantic["required_capabilities"]))
-        package = semantic | identity | {
+    return [
+        {"ordinal": row["ordinal"], "package": row["definition"]["gate2_pipeline"] | identity | {
             "document_instance_id": str(row["id"]),
             "form_version_id": str(row["form_version_id"]),
-        }
-        documents.append({"ordinal": row["ordinal"], "package": package})
-    negotiated_capabilities(list(required), client_capability or [])
-    return {"profile": PROFILE, "revision": visit.revision,
-            "expires_at": utc_timestamp(visit.expires_at), "documents": documents}
+        }}
+        for row in rows
+    ]
 
 
 async def check_capture_json(request: Request, body):
@@ -391,8 +398,7 @@ def acknowledgement(visit, submission, manifest, manifest_digest, replayed):
     }
 
 
-@app.post(PREFIX + "/submit", status_code=201)
-async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
+async def read_submission(request, **parser_options):
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise WireError(422, "INVALID_REQUEST")
     body = bytearray()
@@ -400,9 +406,13 @@ async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
         if len(body) + len(chunk) > MAX_REQUEST_BYTES:
             raise WireError(422, "INVALID_REQUEST")
         body.extend(chunk)
-    attempt = parse_submission(bytes(body), request.headers.get("content-encoding", "identity"))
+    return parse_submission(
+        bytes(body), request.headers.get("content-encoding", "identity"), **parser_options,
+    )
+
+
+async def replay_submission(db, visit, attempt):
     data = attempt.request
-    visit, package = await scoped_visit(db, actor, visit_id, data.owner_client_id, data.assignment_id, data.generation)
     existing = (await db.execute(text("""
         SELECT id,request_digest,manifest,manifest_digest FROM inspection_visit_submission
         WHERE visit_id=:visit AND assignment_id=:assignment AND submit_key=:key AND sealed
@@ -411,6 +421,17 @@ async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
         require_same_attempt(attempt, existing["request_digest"])
         return acknowledgement(visit, existing["id"], json.loads(existing["manifest"]),
                                existing["manifest_digest"], True)
+    return None
+
+
+@app.post(PREFIX + "/submit", status_code=201)
+async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
+    attempt = await read_submission(request)
+    data = attempt.request
+    visit, package = await scoped_visit(db, actor, visit_id, data.owner_client_id, data.assignment_id, data.generation)
+    replay = await replay_submission(db, visit, attempt)
+    if replay is not None:
+        return replay
     await check_open_visit(db, visit)
     if data.expected_revision != visit.revision:
         raise WireError(409, "VISIT_REVISION_CONFLICT", current_revision=visit.revision)
@@ -420,48 +441,114 @@ async def submit(visit_id: str, request: Request, actor: Actor, db: Database):
     if not evaluated["can_submit"]:
         raise WireError(422, "SUBMISSION_VALIDATION_FAILED",
                         configuration_errors=evaluated["configuration_errors"], errors=evaluated["errors"])
-    result = await seal_submission(db, visit, package, attempt, evaluated)
+    result = await seal_submission(db, visit, attempt, [(package, evaluated)])
     await db.commit()
     return result
 
 
-async def seal_submission(db, visit, package, attempt, evaluated):
+@app.post(MULTI_PREFIX + "/submit", status_code=201)
+async def submit_multi_document(visit_id: str, request: Request, actor: Actor, db: Database):
+    attempt = await read_submission(request, model=MultiDocumentSubmission)
+    data = attempt.request
+    visit = await authorized_visit(
+        db, actor, visit_id, data.owner_client_id, data.assignment_id, data.generation,
+    )
+    rows = await require_multi_document_package(db, visit)
+    replay = await replay_submission(db, visit, attempt)
+    if replay is not None:
+        return replay
+    await check_open_visit(db, visit)
+    if data.expected_revision != visit.revision:
+        raise WireError(409, "VISIT_REVISION_CONFLICT", current_revision=visit.revision)
+
+    packages = [entry["package"] for entry in multi_document_packages(visit, rows)]
+    if [entry.document_instance_id for entry in data.documents] != [
+        package["document_instance_id"] for package in packages
+    ]:
+        raise WireError(422, "INVALID_REQUEST")
+
+    resolved = await resolve_receipts(
+        db, visit, [offer for entry in data.documents for offer in entry.evidence],
+    )
+    shared = data.model_dump(exclude={"documents"})
+    evaluated_documents = []
+    configuration_errors, errors = [], []
+    can_submit = True
+    for package, entry in zip(packages, data.documents):
+        document_request = Submission.model_validate(shared | entry.model_dump())
+        evaluated = evaluate_submission(package, document_request, resolved)
+        can_submit = can_submit and evaluated["can_submit"]
+        target = {"document_instance_id": package["document_instance_id"]}
+        configuration_errors.extend(error | target for error in evaluated["configuration_errors"])
+        errors.extend(error | target for error in evaluated["errors"])
+        evaluated_documents.append((package, evaluated))
+
+    if not can_submit:
+        raise WireError(422, "SUBMISSION_VALIDATION_FAILED",
+                        configuration_errors=configuration_errors, errors=errors)
+
+    result = await seal_submission(db, visit, attempt, evaluated_documents)
+    await db.commit()
+    return result
+
+
+async def seal_submission(db, visit, attempt, evaluated_documents):
     accepted_at = await db.scalar(text("SELECT clock_timestamp()"))
     if accepted_at > visit.expires_at:
         raise WireError(410, "VISIT_EXPIRED")
-    submission, revision = uuid4(), uuid4()
-    document = UUID(package["document_instance_id"])
-    content = canonical_json({
-        "profile": PROFILE, "document_instance_id": str(document),
-        "form_version_id": package["form_version_id"],
-        "answers": evaluated["submission_projection"], "evidence": evaluated["evidence_bindings"],
-    })
-    digest = digest_of(content)
+
+    submission = uuid4()
+    params = dict(visit=visit.id, assignment=visit.assignment_id, generation=visit.generation,
+                  submission=submission, key=attempt.request.submit_key,
+                  request_digest=attempt.digest, submitted_at=accepted_at,
+                  accepted_revision=visit.revision + 1)
+    revisions = []
+    documents = []
+    for ordinal, (package, evaluated) in enumerate(evaluated_documents, 1):
+        document = UUID(package["document_instance_id"])
+        revision = uuid4()
+        content = canonical_json({
+            "profile": PROFILE, "document_instance_id": str(document),
+            "form_version_id": package["form_version_id"],
+            "answers": evaluated["submission_projection"],
+            "evidence": evaluated["evidence_bindings"],
+        })
+        digest = digest_of(content)
+        revisions.append(params | dict(document=document, revision=revision,
+                                       ordinal=ordinal, content=content, digest=digest))
+        documents.append({"document_instance_id": str(document),
+                          "revision_id": str(revision), "digest": digest})
+
     manifest = {
         "version": 1, "visit_id": str(visit.id), "assignment_id": str(visit.assignment_id),
         "generation": visit.generation, "workflow_version_id": str(visit.workflow_version_id),
-        "submitted_at": utc_timestamp(accepted_at), "accepted_revision": visit.revision + 1,
-        "documents": [{"document_instance_id": str(document), "revision_id": str(revision), "digest": digest}],
+        "submitted_at": utc_timestamp(accepted_at), "accepted_revision": params["accepted_revision"],
+        "documents": documents,
     }
     serialized = canonical_json(manifest)
     manifest_digest = digest_of(serialized)
-    params = dict(visit=visit.id, assignment=visit.assignment_id, generation=visit.generation,
-                  document=document, revision=revision, content=content, digest=digest,
-                  submission=submission, key=attempt.request.submit_key, request_digest=attempt.digest,
-                  manifest=serialized, manifest_digest=manifest_digest, submitted_at=accepted_at,
-                  accepted_revision=manifest["accepted_revision"])
-    for statement in (
-        """INSERT INTO inspection_document_revision (id,visit_id,document_instance_id,content,digest)
-           VALUES (:revision,:visit,:document,:content,:digest)""",
-        """INSERT INTO inspection_visit_submission (id,visit_id,assignment_id,generation,submit_key,
-           request_digest,manifest,manifest_digest,submitted_at,accepted_revision)
-           VALUES (:submission,:visit,:assignment,:generation,:key,:request_digest,:manifest,
-           :manifest_digest,:submitted_at,:accepted_revision)""",
-        """INSERT INTO inspection_submission_document (submission_id,visit_id,document_instance_id,revision_id,ordinal)
-           VALUES (:submission,:visit,:document,:revision,1)""",
-        "UPDATE inspection_visit_submission SET sealed=true WHERE id=:submission",
-    ):
-        await db.execute(text(statement), params)
+    await db.execute(text("""
+        INSERT INTO inspection_visit_submission
+            (id,visit_id,assignment_id,generation,submit_key,request_digest,
+             manifest,manifest_digest,submitted_at,accepted_revision)
+        VALUES (:submission,:visit,:assignment,:generation,:key,:request_digest,
+                :manifest,:manifest_digest,:submitted_at,:accepted_revision)
+    """), params | {"manifest": serialized, "manifest_digest": manifest_digest})
+
+    for revision in revisions:
+        await db.execute(text("""
+            INSERT INTO inspection_document_revision (id,visit_id,document_instance_id,content,digest)
+            VALUES (:revision,:visit,:document,:content,:digest)
+        """), revision)
+        await db.execute(text("""
+            INSERT INTO inspection_submission_document
+                (submission_id,visit_id,document_instance_id,revision_id,ordinal)
+            VALUES (:submission,:visit,:document,:revision,:ordinal)
+        """), revision)
+
+    await db.execute(text("""
+        UPDATE inspection_visit_submission SET sealed=true WHERE id=:submission
+    """), params)
     visit.revision = manifest["accepted_revision"]
     visit.submitted_at = accepted_at
     await db.flush()
