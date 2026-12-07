@@ -113,7 +113,12 @@ class Token(BaseModel):
     expires_in: int = Field(..., description="Token expiration time in seconds")
 
 
-class VendorOTPToken(Token):
+class VendorSessionToken(Token):
+    tenant_id: UUID
+    vendor_id: str
+
+
+class VendorOTPToken(VendorSessionToken):
     inspection_enrollment_proof: Optional[str] = None
 
     class Config:

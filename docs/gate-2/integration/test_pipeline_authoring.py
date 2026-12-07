@@ -35,10 +35,16 @@ def check(response, status, code=None):
     return data
 
 
-async def main(seed_android=False):
+async def main(seed_android=False, expected_db="trustcapture_gate2_test"):
     async with AsyncSessionLocal() as db:
-        where = (await db.execute(text("SELECT current_database(),inet_server_port()"))).one()
-        assert tuple(where) == ("trustcapture_gate2_test", 55482)
+        where = (await db.execute(text(
+            "SELECT current_database(), inet_server_port(), version_num FROM alembic_version"
+        ))).one()
+        assert expected_db == "trustcapture_gate2_test" or (
+            expected_db.startswith("tc_gate2_correction_032_")
+            and where.version_num == "032_inspection_correction_decisions"
+        ), where
+        assert tuple(where[:2]) == (expected_db, 55482), where
     fixtures.fixture_number = count(10000 + randbelow(89999))
     ids, _ = await fixtures.seed(AsyncSessionLocal)
     other, _ = await fixtures.seed(AsyncSessionLocal)
@@ -143,12 +149,29 @@ async def main(seed_android=False):
         assert len(original["package"]["repeat_items"]) == 2
         if seed_android:
             async with AsyncSessionLocal() as db:
-                phone = await db.scalar(text("SELECT phone_number FROM vendors WHERE vendor_id=:vendor"),
-                                        {"vendor": ids["vendor_id"]})
-            print(json.dumps(old | {"vendor_id": ids["vendor_id"], "vendor_phone": phone,
-                                     "tenant_id": str(ids["tenant_id"]),
-                                     "owner_client_id": str(ids["owner_client_id"]),
-                                     "repeat_items": original["package"]["repeat_items"]}, indent=2))
+                async def account(fixture):
+                    phone = await db.scalar(text("SELECT phone_number FROM vendors WHERE vendor_id=:vendor"),
+                                            {"vendor": fixture["vendor_id"]})
+                    return {"vendor_id": fixture["vendor_id"], "vendor_phone": phone,
+                            "tenant_id": str(fixture["tenant_id"])}
+
+                counts = (await db.execute(text("""
+                    SELECT
+                        (SELECT count(*) FROM inspection_upload_reservation WHERE visit_id=:visit),
+                        (SELECT count(*) FROM inspection_capture_receipt c
+                            JOIN inspection_upload_reservation r ON r.id=c.reservation_id
+                            WHERE r.visit_id=:visit),
+                        (SELECT count(*) FROM inspection_visit_submission WHERE visit_id=:visit),
+                        (SELECT count(*) FROM device_keys WHERE vendor_id=:vendor
+                            AND inspection_enrollment_id IS NOT NULL)
+                """), {"visit": UUID(old["visit_id"]), "vendor": ids["vendor_id"]})).one()
+                assert tuple(counts) == (0, 0, 0, 0)
+                print(json.dumps(old | await account(ids) | {
+                    "owner_client_id": str(ids["owner_client_id"]),
+                    "repeat_items": original["package"]["repeat_items"],
+                    "isolation_account": await account(other),
+                    "reservations": 0, "receipts": 0, "submissions": 0, "inspection_keys": 0,
+                }, indent=2))
             return
         assert (await client.get("/api/v2/inspection-visits",headers=vendor)).json()["assignments"][0]["visit_id"] == old["visit_id"]
 
@@ -202,4 +225,6 @@ async def main(seed_android=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed-android", action="store_true")
-    asyncio.run(main(parser.parse_args().seed_android))
+    parser.add_argument("--database", default="trustcapture_gate2_test")
+    args = parser.parse_args()
+    asyncio.run(main(args.seed_android, args.database))

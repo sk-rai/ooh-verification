@@ -25,7 +25,7 @@ from app.models.vendor import VendorStatus
 from app.schemas.auth import (
     ClientRegister, ClientLogin, VendorLogin, VendorVerifyOTP,
     VendorRegisterDevice, Token, ClientResponse, VendorResponse, OTPResponse,
-    ChallengeRequest, ChallengeResponse, DeviceLoginRequest, VendorOTPToken,
+    ChallengeRequest, ChallengeResponse, DeviceLoginRequest, VendorOTPToken, VendorSessionToken,
     InspectionDeviceEnrollment, InspectionDeviceEnrollmentResult
 )
 from app.middleware.tenant_context import get_current_tenant
@@ -287,7 +287,8 @@ async def vendor_verify_otp(
         access_token = create_access_token(
             data={"sub": "REVIEW", "type": "vendor", "vendor_id": "REVIEW"}
         )
-        return {"access_token": access_token, "token_type": "bearer", "expires_in": 604800}
+        return {"access_token": access_token, "token_type": "bearer", "expires_in": 604800,
+                "tenant_id": tenant_id, "vendor_id": "REVIEW"}
 
     if data.request_inspection_enrollment:
         if not data.device_id or len(data.device_id) > 255 or data.vendor_id == "REVIEW":
@@ -339,6 +340,8 @@ async def vendor_verify_otp(
         "access_token": access_token,
         "token_type": "bearer",
         "inspection_enrollment_proof": proof,
+        "tenant_id": vendor.tenant_id,
+        "vendor_id": vendor.vendor_id,
         "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60
     }
 
@@ -471,7 +474,7 @@ async def vendor_request_challenge(
     }
 
 
-@router.post("/vendor/device-login", response_model=Token)
+@router.post("/vendor/device-login", response_model=VendorSessionToken)
 async def vendor_device_login(
     data: DeviceLoginRequest,
     request: Request,
@@ -545,6 +548,8 @@ async def vendor_device_login(
     return {
         "access_token": access_token,
         "token_type": "bearer",
+        "tenant_id": vendor.tenant_id,
+        "vendor_id": vendor.vendor_id,
         "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60
     }
 
