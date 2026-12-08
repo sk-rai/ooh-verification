@@ -84,12 +84,88 @@ and the v3 publication-to-correction-and-report regression. Local report directo
 `/home/lynksavvy/tc-pipeline-8003/gate2-v3-final-sweep.B70StY`. The concurrency,
 storage, runtime and browser checks were separate runs.
 
+## Local PDF follow-up
+
+The local owner report can download a PDF for the selected two-document seal.
+The PDF preserves pinned document order, exact measurements, and evidence
+placement. A disposable regression verified the original, waiting, accepted,
+and rejected views, denied access outside the owner scope, and returned an error
+without a partial PDF when evidence integrity could not be verified. Browser
+downloads of the original and effective records passed. The normal web bundle
+matched the pre-change baseline byte for byte. Regression log:
+`/home/lynksavvy/tc-pipeline-8003/inspection-pdf.FUoeg3/check.txt`.
+
+## Android v2 localhost acceptance
+
+PASS as reported by the Android operator on 7 December 2026. Android used
+`codex/gate2-android-offline-preview` at `d047e11` plus uncommitted changes.
+The disposable backend on port 8003 was
+`1181510f3f7bbde242fa4e8057efadfe09220388`.
+
+- Regular Home → Inspections discovered and opened a published v2 form.
+  Force-stop, airplane mode and removal of the localhost tunnel preserved an
+  editable draft and pending Observation 2 photo. An offline edit survived a
+  second restart. Reconnecting synced the photo and exact replay recovered the
+  original acknowledgement after a lost success response.
+- Read-only database and replay checks verified one seal for visit
+  `2f4f40e4-0f5b-493e-9c34-64c3fe7248ca`, submission
+  `624cfdf8-f2e2-4537-84ba-688482acd4e7`, revision 1. The ordered answers are
+  PASS `2.50 mm` and FAIL `3.75 mm` with severity `minor`. The only photo is
+  bound to Observation 2, `result` → `photo`. The submit key and request SHA-256
+  matched the Android values.
+- The same-install isolation test used a separate pending submission. The
+  alternate vendor saw neither the saved inspection nor its retry entry, and
+  Android sent no retry for the first account. Inspection unit regressions and
+  the pending-submission instrumentation test passed as reported. No Room
+  migration was added.
+
+## Android v3 two-document localhost acceptance
+
+**PASS on 8 December 2026.** Android checkpoint `8292183` was reported clean on
+`codex/gate2-android-v3-local`, based on v2 baseline `1dec678`. The live run used
+disposable backend `1181510f3f7bbde242fa4e8057efadfe09220388` on port 8003.
+Android notes are in `docs/gate-2/android-offline-preview.md` at `8292183`.
+
+- The regular vendor flow discovered and opened both documents in issued order.
+  Both drafts and the pending photo survived an offline force-stop and cold
+  launch. After reconnecting, one photo synced and the first submit sealed both
+  documents at revision 1.
+- Android deliberately dropped the first HTTP 201. After a cold launch the
+  sealed visit was absent from live discovery and the saved retry remained
+  available. Android sent the exact saved request and received HTTP 201 with
+  `replayed=true`.
+- Read-only backend checks before and after replay found one sealed submission
+  for visit `1358c057-d754-4d55-b355-87aeac52e393`. Submission
+  `5294a775-9a22-4df1-a8e4-d625a9965e27` remained at revision 1. Request SHA-256
+  `bcfe86f56f24b0cddf9a29c34fa5c164c0dd9fdc16e8f35364cec377a875dc2d` and manifest
+  digest `d35ff937db9e41e205c47a99ed844739fdecdd127c16c180d2be5d899dddd307`
+  matched the initial seal.
+- Ordered document revisions remained `83d49a2d-d6ea-4e79-9ac5-83096ef9be6e`
+  and `973aa704-cc28-420b-9eda-689de4a4f83a`. The sole photo binding remained on
+  Document 1 → Observation 2 → `result` → `photo`. Document 2 had no evidence
+  bindings.
+- The Android document-switching fix passed targeted regressions as reported.
+  The specific Room-write failure case remains unverified on the emulator.
+
+See the [v3 Android wire contract](android-v3-wire-contract.md).
+The local owner page supports ordered issuance, historical review, correction
+decisions and effective/pinned report selection. The PDF follow-up above is a
+separately tested uncommitted local patch.
+
+## Campaign integration proposal
+
+The agreed model keeps inspection forms optional per campaign. One form can
+be issued as a v2 visit, independent work can use separate visits, and two
+forms that must be submitted together use one ordered v3 visit. See the
+[campaign inspection integration plan](campaign-inspection-integration-plan.md)
+for the proposal under review.
+
 ## Deferred work after local acceptance
 
-Regular Android integration, v3 Android acceptance, hosted acceptance, and the
-signed Play upgrade remain separate. The local owner page has no revoke action.
+Hosted staging, release acceptance and the signed Play upgrade remain deferred.
+The local owner page has no revoke action.
 Browser lost-decision acknowledgement and expired-visit fencing under restricted
-runtime credentials were not part of the final acceptance run. The report provides
-sealed values and evidence references. PDF, email and photo delivery are outside
-this slice. Privileged authoring remains a separate roadmap item. The industry
-inspection research is parked pending explicit approval.
+runtime credentials were not part of the final acceptance run. Report email and
+standalone photo delivery remain deferred. Privileged authoring is a separate
+roadmap item. The subsequently approved industry research is recorded in the
+main checkout.
