@@ -122,6 +122,28 @@ async def list_assignments(actor: Actor, db: Database,
                            limit: Annotated[int, Query(ge=1, le=50)] = 20,
                            after_visit_id: str | None = None):
     """Discover open pipeline assignments for the signed-in vendor."""
+    return await discover_v2_assignments(actor, db, limit, after_visit_id)
+
+
+@app.get("/api/v2/campaigns/{campaign_id}/inspection-visits")
+async def list_campaign_assignments(
+    campaign_id: str,
+    actor: Actor,
+    db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    """Discover the vendor's open v2 visits linked to this campaign."""
+    try:
+        campaign = UUID(uuid_text(campaign_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+    return await discover_v2_assignments(
+        actor, db, limit, after_visit_id, campaign_id=campaign,
+    )
+
+
+async def discover_v2_assignments(actor, db, limit, after_visit_id, *, campaign_id=None):
     if actor.status.value != "active" or not IDENTIFIER.fullmatch(actor.vendor_id):
         raise WireError(403, "VENDOR_INACTIVE")
     try:
@@ -142,6 +164,13 @@ async def list_assignments(actor: Actor, db: Database,
           AND jsonb_typeof(f.definition->'gate2_pipeline')='object'
           AND (CAST(:cursor AS uuid) IS NULL OR v.id>CAST(:cursor AS uuid))
           AND (SELECT count(*) FROM inspection_document_instance x WHERE x.visit_id=v.id)=1
+          AND (
+              CAST(:campaign_filter AS uuid) IS NULL OR EXISTS (
+                  SELECT 1 FROM public.inspection_campaign_link issued_link
+                  WHERE issued_link.visit_id = v.id
+                    AND issued_link.campaign_id = CAST(:campaign_filter AS uuid)
+              )
+          )
           AND NOT EXISTS (
               SELECT 1
               FROM public.inspection_campaign_link link
@@ -165,7 +194,8 @@ async def list_assignments(actor: Actor, db: Database,
         ORDER BY v.id
         LIMIT :fetch_count
     """), {"tenant": actor.tenant_id, "vendor": actor.vendor_id, "max_generation": MAX_GENERATION,
-           "cursor": cursor, "fetch_count": limit + 1})).mappings().all()
+           "cursor": cursor, "fetch_count": limit + 1,
+           "campaign_filter": campaign_id})).mappings().all()
     page = rows[:limit]
     return {
         "assignments": [dict(row) | {"expires_at": utc_timestamp(row["expires_at"])} for row in page],
