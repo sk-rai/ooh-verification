@@ -142,6 +142,26 @@ async def list_assignments(actor: Actor, db: Database,
           AND jsonb_typeof(f.definition->'gate2_pipeline')='object'
           AND (CAST(:cursor AS uuid) IS NULL OR v.id>CAST(:cursor AS uuid))
           AND (SELECT count(*) FROM inspection_document_instance x WHERE x.visit_id=v.id)=1
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.inspection_campaign_link link
+              WHERE link.visit_id = v.id
+                AND (
+                    link.inspection_assignment_id <> v.assignment_id
+                    OR link.generation <> v.generation
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM public.campaign_vendor_assignments membership
+                        JOIN public.campaigns campaign
+                          ON campaign.campaign_id = membership.campaign_id
+                        WHERE membership.assignment_id = link.campaign_assignment_id
+                          AND membership.campaign_id = link.campaign_id
+                          AND membership.vendor_id = v.vendor_id
+                          AND campaign.tenant_id = v.tenant_id
+                          AND campaign.client_id = v.owner_client_id
+                    )
+                )
+          )
         ORDER BY v.id
         LIMIT :fetch_count
     """), {"tenant": actor.tenant_id, "vendor": actor.vendor_id, "max_generation": MAX_GENERATION,

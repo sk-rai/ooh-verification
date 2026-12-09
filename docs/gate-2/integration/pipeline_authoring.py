@@ -57,6 +57,12 @@ class Assignment(WireModel):
     expires_in_hours: int = Field(default=168, ge=1, le=720)
 
 
+class CampaignInspectionAssignment(Assignment):
+    campaign_assignment_id: str
+
+    _membership_uuid = field_validator("campaign_assignment_id")(uuid_text)
+
+
 class MultiDocumentAssignment(WireModel):
     form_version_ids: list[str] = Field(min_length=2, max_length=2)
     vendor_id: str
@@ -390,7 +396,46 @@ async def assign_multiple(
     return await create_assignment(body, body.form_version_ids, owner, db, idempotency_key)
 
 
-async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
+@router.post("/campaigns/{campaign_id}/inspection-assignments", status_code=201)
+async def assign_campaign_inspection(
+    campaign_id: str, body: CampaignInspectionAssignment, owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    return await create_assignment(
+        body, [body.form_version_id], owner, db, idempotency_key,
+        campaign_id=wire_uuid(campaign_id),
+    )
+
+
+async def lock_campaign_membership(db, params):
+    campaign = (await db.execute(text("""
+        SELECT status::text AS status, start_date, end_date
+        FROM public.campaigns
+        WHERE campaign_id = :campaign AND tenant_id = :tenant AND client_id = :owner
+        FOR SHARE
+    """), params)).mappings().one_or_none()
+    if campaign is None:
+        raise WireError(404, "CAMPAIGN_NOT_FOUND")
+    membership = await db.scalar(text("""
+        SELECT assignment_id
+        FROM public.campaign_vendor_assignments
+        WHERE assignment_id = :membership AND campaign_id = :campaign AND vendor_id = :vendor
+        FOR SHARE
+    """), params)
+    if membership is None:
+        raise WireError(404, "CAMPAIGN_MEMBERSHIP_NOT_FOUND")
+    now = await db.scalar(text("SELECT clock_timestamp()"))
+    if campaign["status"] != "active" or not campaign["start_date"] <= now < campaign["end_date"]:
+        raise WireError(409, "CAMPAIGN_INSPECTION_WINDOW_CLOSED")
+    return campaign["end_date"]
+
+
+async def create_assignment(
+    body, form_version_ids, owner, db, idempotency_key, *, campaign_id=None,
+):
     if not IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
     versions = [wire_uuid(value) for value in form_version_ids]
@@ -398,9 +443,15 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     params = scope(owner) | {"vendor": body.vendor_id}
     attempt = None
     if idempotency_key is not None:
+        request = body.model_dump()
+        if campaign_id is not None:
+            request = request | {
+                "campaign_id": str(campaign_id),
+                "form_version_id": str(versions[0]),
+            }
         attempt = params | {
             "key": idempotency_key,
-            "request": json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")),
+            "request": json.dumps(request, sort_keys=True, separators=(",", ":")),
         }
         replay = await recall_assignment(db, attempt)
         if replay is not None:
@@ -426,7 +477,28 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     """), params)
     if vendor is None or vendor == "REVIEW":
         raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
-    response = await provision_assignment(db, params, documents, body.expires_in_hours)
+    campaign_params = None
+    deadline = None
+    if campaign_id is not None:
+        campaign_params = params | {
+            "campaign": campaign_id,
+            "membership": UUID(body.campaign_assignment_id),
+        }
+        deadline = await lock_campaign_membership(db, campaign_params)
+    response = await provision_assignment(
+        db, params, documents, body.expires_in_hours, deadline=deadline,
+    )
+    if campaign_params is not None:
+        await db.execute(text("""
+            INSERT INTO public.inspection_campaign_link (
+                visit_id, tenant_id, owner_client_id, inspection_assignment_id,
+                generation, campaign_id, campaign_assignment_id
+            ) VALUES (:visit, :tenant, :owner, :assignment, :generation, :campaign, :membership)
+        """), campaign_params | {
+            "visit": UUID(response["visit_id"]),
+            "assignment": UUID(response["assignment_id"]),
+            "generation": response["generation"],
+        })
     if attempt is not None:
         await db.execute(text("""
             INSERT INTO gate2_assignment_attempt
@@ -437,12 +509,16 @@ async def create_assignment(body, form_version_ids, owner, db, idempotency_key):
     return response
 
 
-async def provision_assignment(db, params, documents, expires_in_hours):
+async def provision_assignment(db, params, documents, expires_in_hours, *, deadline=None):
     """Issue and pin a visit in the caller’s transaction."""
     multi_document = len(documents) == 2
     visit, assignment, workflow = (uuid4() for _ in range(3))
     now = await db.scalar(text("SELECT clock_timestamp()"))
     expires = now + timedelta(hours=expires_in_hours)
+    if deadline is not None:
+        if now >= deadline:
+            raise WireError(409, "CAMPAIGN_INSPECTION_WINDOW_CLOSED")
+        expires = min(expires, deadline)
     params |= dict(visit=visit, assignment=assignment, workflow=workflow, expires=expires,
                    multi_document=multi_document)
     await db.execute(text("""

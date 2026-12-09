@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.device_key import DeviceKey
@@ -44,7 +44,45 @@ async def lock_vendor_visit_access(
     check_generation(visit, assignment_id, generation)
     if visit.revoked_at is not None:
         raise HTTPException(403, "VISIT_REVOKED")
+    await lock_inspection_campaign_access(db, visit)
     return visit
+
+
+async def lock_inspection_campaign_access(db: AsyncSession, visit: InspectionVisit) -> None:
+    """Require the issued campaign membership for a linked visit."""
+    link = (await db.execute(text("""
+        SELECT campaign_id, campaign_assignment_id, inspection_assignment_id, generation
+        FROM public.inspection_campaign_link
+        WHERE visit_id = :visit AND tenant_id = :tenant AND owner_client_id = :owner
+    """), {"visit": visit.id, "tenant": visit.tenant_id,
+            "owner": visit.owner_client_id})).mappings().one_or_none()
+    if link is None:
+        return
+    if (link["inspection_assignment_id"], link["generation"]) != (
+        visit.assignment_id, visit.generation,
+    ):
+        raise HTTPException(403, "INSPECTION_CAMPAIGN_MEMBERSHIP_LOST")
+
+    membership = await db.scalar(text("""
+        SELECT membership.assignment_id
+        FROM public.campaign_vendor_assignments AS membership
+        JOIN public.campaigns AS campaign
+          ON campaign.campaign_id = membership.campaign_id
+        WHERE membership.assignment_id = :membership
+          AND membership.campaign_id = :campaign
+          AND membership.vendor_id = :vendor
+          AND campaign.tenant_id = :tenant
+          AND campaign.client_id = :owner
+        FOR SHARE OF membership
+    """), {
+        "membership": link["campaign_assignment_id"],
+        "campaign": link["campaign_id"],
+        "vendor": visit.vendor_id,
+        "tenant": visit.tenant_id,
+        "owner": visit.owner_client_id,
+    })
+    if membership is None:
+        raise HTTPException(403, "INSPECTION_CAMPAIGN_MEMBERSHIP_LOST")
 
 
 async def lock_vendor_visit(
