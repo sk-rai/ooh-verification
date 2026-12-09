@@ -396,6 +396,107 @@ async def assign_multiple(
     return await create_assignment(body, body.form_version_ids, owner, db, idempotency_key)
 
 
+@router.get("/campaigns/{campaign_id}/inspections")
+async def list_campaign_inspections(
+    campaign_id: str, owner: Owner, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    """List eligible memberships and linked visit status for the campaign owner."""
+    params = scope(owner) | {
+        "campaign": wire_uuid(campaign_id),
+        "cursor": wire_uuid(after_visit_id) if after_visit_id is not None else None,
+        "limit": limit + 1,
+    }
+    await lock_active_tenant(db, owner.tenant_id)
+
+    campaign = (await db.execute(text("""
+        SELECT status::text AS status, start_date, end_date
+        FROM public.campaigns
+        WHERE campaign_id = :campaign AND tenant_id = :tenant AND client_id = :owner
+        FOR SHARE
+    """), params)).mappings().one_or_none()
+    if campaign is None:
+        raise WireError(404, "CAMPAIGN_NOT_FOUND")
+
+    now = await db.scalar(text("SELECT clock_timestamp()"))
+    issuance_open = (
+        campaign["status"] == "active"
+        and campaign["start_date"] <= now < campaign["end_date"]
+    )
+
+    memberships = (await db.execute(text(f"""
+        SELECT m.assignment_id AS campaign_assignment_id, v.vendor_id, v.name
+        FROM public.campaign_vendor_assignments m
+        JOIN public.vendors v ON v.vendor_id = m.vendor_id
+        WHERE m.campaign_id = :campaign AND {ASSIGNABLE_VENDOR}
+        ORDER BY v.name, v.vendor_id
+    """), params)).mappings().all()
+
+    rows = (await db.execute(text("""
+        SELECT l.visit_id, l.inspection_assignment_id AS assignment_id,
+               l.campaign_assignment_id, l.generation, a.vendor_id,
+               v.revision, v.expires_at, v.revoked_at, v.submitted_at,
+               (m.assignment_id IS NOT NULL AND v.assignment_id = l.inspection_assignment_id
+                AND v.generation = l.generation) AS membership_current,
+               d.form_version_id, f.definition->>'gate2_title' AS title,
+               s.id AS submission_id
+        FROM public.inspection_campaign_link l
+        JOIN public.inspection_visit v ON v.id = l.visit_id
+        JOIN public.inspection_assignment a ON a.id = l.inspection_assignment_id
+        JOIN public.inspection_document_instance d
+          ON d.visit_id = l.visit_id AND d.ordinal = 1
+        JOIN public.inspection_form_version f ON f.id = d.form_version_id
+        LEFT JOIN public.campaign_vendor_assignments m
+          ON m.assignment_id = l.campaign_assignment_id
+         AND m.campaign_id = l.campaign_id AND m.vendor_id = a.vendor_id
+        LEFT JOIN public.inspection_visit_submission s ON s.visit_id = l.visit_id AND s.sealed
+        WHERE l.campaign_id = :campaign AND l.tenant_id = :tenant
+          AND l.owner_client_id = :owner
+          AND (CAST(:cursor AS uuid) IS NULL OR l.visit_id > CAST(:cursor AS uuid))
+        ORDER BY l.visit_id
+        LIMIT :limit
+    """), params)).mappings().all()
+
+    inspections = []
+    for row in rows[:limit]:
+        if row["submitted_at"] is not None:
+            status = "submitted"
+        elif row["revoked_at"] is not None:
+            status = "revoked"
+        elif not row["membership_current"]:
+            status = "membership_lost"
+        elif now > row["expires_at"]:
+            status = "expired"
+        else:
+            status = "open"
+        inspections.append({
+            "visit_id": str(row["visit_id"]),
+            "assignment_id": str(row["assignment_id"]),
+            "campaign_assignment_id": str(row["campaign_assignment_id"]),
+            "generation": row["generation"],
+            "vendor_id": row["vendor_id"],
+            "revision": row["revision"],
+            "expires_at": utc_timestamp(row["expires_at"]),
+            "form_version_id": str(row["form_version_id"]),
+            "title": row["title"],
+            "status": status,
+            "membership_current": row["membership_current"],
+            "submission_id": str(row["submission_id"]) if row["submission_id"] else None,
+        })
+
+    return {
+        "campaign_id": str(params["campaign"]),
+        "issuance_open": issuance_open,
+        "assignable_memberships": [
+            dict(row) | {"campaign_assignment_id": str(row["campaign_assignment_id"])}
+            for row in memberships
+        ],
+        "inspections": inspections,
+        "next_after_visit_id": inspections[-1]["visit_id"] if len(rows) > limit else None,
+    }
+
+
 @router.post("/campaigns/{campaign_id}/inspection-assignments", status_code=201)
 async def assign_campaign_inspection(
     campaign_id: str, body: CampaignInspectionAssignment, owner: Owner, db: Database,

@@ -1,11 +1,15 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import Navigation from '../../components/Navigation'
+import CampaignInspectionsPanel from '../../components/CampaignInspectionsPanel'
 import BulkUploadTab from '../../components/BulkUploadTab'
 import UpgradePrompt from '../../components/UpgradePrompt'
 import { useAuth } from '../../contexts/AuthContext'
 import api, { bulkOperations } from '../../services/api'
 import { BulkOperationResponse } from '../../types'
+
+const campaignInspectionsEnabled =
+  import.meta.env.DEV && import.meta.env.VITE_GATE2_CAMPAIGN_INSPECTIONS === 'true'
 
 interface LocationProfile {
   profile_id: string
@@ -53,7 +57,7 @@ export default function CampaignDetails() {
   const [photos, setPhotos] = useState<Photo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [activeTab, setActiveTab] = useState<'overview' | 'vendors' | 'photos'>('overview')
+  const [activeTab, setActiveTab] = useState<'overview' | 'vendors' | 'photos' | 'inspections'>('overview')
   const [vendorSubTab, setVendorSubTab] = useState<'list' | 'bulk'>('list')
   const [allVendors, setAllVendors] = useState<Vendor[]>([])
   const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([])
@@ -367,10 +371,30 @@ export default function CampaignDetails() {
                 >
                   Photos ({photos.length})
                 </button>
+                {campaignInspectionsEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('inspections')}
+                    className={`py-4 px-6 text-sm font-medium ${
+                      activeTab === 'inspections'
+                        ? 'border-b-2 border-blue-500 text-blue-600'
+                        : 'text-gray-500 hover:text-gray-700'
+                    }`}
+                  >
+                    Inspections
+                  </button>
+                )}
               </nav>
             </div>
 
             <div className="p-6">
+              {campaignInspectionsEnabled && activeTab === 'inspections' && user?.client_id && (
+                <CampaignInspectionsPanel
+                  key={`${user.client_id}:${campaign.campaign_id}`}
+                  campaignId={campaign.campaign_id}
+                  ownerId={user.client_id}
+                />
+              )}
               {/* Overview Tab */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">

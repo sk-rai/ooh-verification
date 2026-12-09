@@ -163,3 +163,27 @@ Local evidence paths:
 
 Owner Campaign Details, Android campaign navigation, older-client media
 compatibility and hosted acceptance remain separate checks.
+
+## Local owner web rehearsal checkpoint
+
+The development-gated Campaign Details Inspections tab passed TypeScript and
+browser checks against the `033` rehearsal copy. Overview, Vendors and Photos
+did not request inspection data. The media-only campaign showed no assigned
+inspections. The owner endpoint denied a same-tenant wrong owner, another
+tenant and the vendor. The browser showed both submitted history and an
+unfinished visit whose membership was removed.
+
+Single-form issuance used the selected published form and exact membership.
+The first POST committed, and the browser deliberately dropped the response.
+A reload in the same tab restored the saved attempt. Retry used the same URL,
+idempotency key and request body, recovered the original acknowledgement, and
+cleared the pending attempt. The database showed one linked visit and one
+issuance record at revision 0.
+
+- Owner read API `/tmp/tc-campaign-033-owner-read.E5WVYd/check.txt`
+- Browser read rehearsal `/tmp/tc-campaign-web-read.E2mzm3`
+- Browser issuance and retry rehearsal `/tmp/tc-campaign-web-issue.GXglB1`
+
+Campaign-linked Android navigation, media upload and older-APK compatibility,
+and hosted acceptance remain separate. The browser retry was tested across a
+reload in the same tab.
