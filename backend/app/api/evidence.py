@@ -206,10 +206,14 @@ async def upload_evidence(
             else:
                 # For video/voice: upload as raw file
                 # TODO: Switch to S3 for large files. For now use Cloudinary raw upload.
+                import os
                 import cloudinary.uploader
+                prefix = os.getenv("TC_CAMPAIGN_MEDIA_PREFIX", "trustcapture")
+                asset_folder = {"asset_folder": prefix} if os.getenv("TC_CAMPAIGN_MEDIA_PREFIX") else {}
                 upload_result = cloudinary.uploader.upload(
                     file_bytes,
-                    public_id=f"trustcapture/evidence/{evidence_id_str}",
+                    public_id=f"{prefix}/evidence/{evidence_id_str}",
+                    **asset_folder,
                     resource_type="auto",
                     overwrite=True,
                 )

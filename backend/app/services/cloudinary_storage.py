@@ -38,10 +38,13 @@ class CloudinaryStorageService(StorageInterface):
     ) -> Tuple[str, str, str, str]:
         """Upload photo and thumbnail to Cloudinary."""
         # Upload original photo
-        photo_public_id = f"trustcapture/photos/{campaign_id}/{photo_id}"
+        prefix = os.getenv("TC_CAMPAIGN_MEDIA_PREFIX", "trustcapture")
+        photo_public_id = f"{prefix}/photos/{campaign_id}/{photo_id}"
+        asset_folder = {"asset_folder": prefix} if os.getenv("TC_CAMPAIGN_MEDIA_PREFIX") else {}
         photo_result = cloudinary.uploader.upload(
             photo_bytes,
             public_id=photo_public_id,
+            **asset_folder,
             resource_type="image",
             overwrite=True,
             folder="",  # public_id already has folder
