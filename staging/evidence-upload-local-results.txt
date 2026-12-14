@@ -1,0 +1,7 @@
+Local PostgreSQL 18 clone and restricted runtime role. Standard app ASGI requests with mocked provider storage.
+
+PASS concurrent requests and lost-response replay return one original ID
+PASS changed bytes and campaign conflict; another vendor cannot replay this ID
+PASS failed commit path retries using the same provider object ID
+PASS legacy photo/video and concurrent keyed video; changed GPS conflicts
+PASS restricted-role DB read-back: one evidence row per capture, one GPS track per video

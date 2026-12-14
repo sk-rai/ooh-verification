@@ -3,12 +3,13 @@ Evidence Upload API — unified endpoint for photo, video, voice note, and text 
 
 Replaces /api/photos/upload for new app versions while maintaining backward compatibility.
 """
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Request
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from typing import Optional
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 import hashlib
 import json
 import logging
@@ -23,6 +24,9 @@ from app.models.campaign import Campaign
 from app.models.evidence import Evidence, GpsTrack, EvidenceType, EvidenceStatus
 from app.middleware.tenant_context import get_current_tenant
 from app.core.storage import get_storage_service
+from app.services.evidence_upload_attempt import (
+    complete_upload_attempt, lock_upload_attempt, upload_digest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +36,7 @@ router = APIRouter(prefix="/api/evidence", tags=["evidence"])
 @router.post("/upload", status_code=status.HTTP_201_CREATED)
 async def upload_evidence(
     request: Request,
+    response: Response,
     file: Optional[UploadFile] = File(None),
     evidence_type: str = Form(...),
     campaign_id: Optional[str] = Form(None),
@@ -191,15 +196,46 @@ async def upload_evidence(
         # Compute file hash
         file_hash = hashlib.sha256(file_bytes).hexdigest()
 
-        # Upload to storage
+    upload_key = request.headers.get("Idempotency-Key")
+    attempt = None
+    if upload_key is not None:
+        digest = upload_digest(upload_key, {
+            "campaign_id": str(resolved_campaign_id) if resolved_campaign_id else None,
+            "evidence_type": evidence_type,
+            "category": category,
+            "text_content": text_content,
+            "sensor_data": sensor_data,
+            "signature": signature,
+            "gps_track": gps_track,
+            "capture_timestamp": capture_timestamp,
+            "file_hash": file_hash,
+            "file_size": file_size,
+            "mime_type": mime_type,
+        })
+        attempt = await lock_upload_attempt(
+            db, tenant_id, current_vendor.vendor_id, upload_key, digest
+        )
+        # The claim commits and the row lock can wait for an earlier request.
+        current_campaign = await authorize_campaign_reference(
+            db, current_vendor, campaign_id=campaign_id, campaign_code=campaign_code
+        )
+        if (current_campaign.campaign_id if current_campaign else None) != resolved_campaign_id:
+            raise HTTPException(409, "EVIDENCE_UPLOAD_CAMPAIGN_CHANGED")
+        if attempt["response"] is not None:
+            if await db.get(Evidence, attempt["media_id"]) is None:
+                raise HTTPException(410, "EVIDENCE_UPLOAD_RESULT_REMOVED")
+            response.headers["Idempotency-Replayed"] = "true"
+            return attempt["response"]
+
+    if file:
         try:
             storage = get_storage_service()
-            evidence_id_str = str(__import__("uuid").uuid4())
+            evidence_id_str = str(attempt["media_id"] if attempt else uuid4())
 
             if evidence_type == "photo":
                 # Use existing photo upload (Cloudinary with thumbnail)
-                file_key, file_url, thumbnail_key, thumbnail_url = storage.upload_photo_with_thumbnail(
-                    file_bytes,
+                file_key, file_url, thumbnail_key, thumbnail_url = await run_in_threadpool(
+                    storage.upload_photo_with_thumbnail, file_bytes,
                     str(resolved_campaign_id or "quick-capture"),
                     evidence_id_str
                 )
@@ -210,8 +246,8 @@ async def upload_evidence(
                 import cloudinary.uploader
                 prefix = os.getenv("TC_CAMPAIGN_MEDIA_PREFIX", "trustcapture")
                 asset_folder = {"asset_folder": prefix} if os.getenv("TC_CAMPAIGN_MEDIA_PREFIX") else {}
-                upload_result = cloudinary.uploader.upload(
-                    file_bytes,
+                upload_result = await run_in_threadpool(
+                    cloudinary.uploader.upload, file_bytes,
                     public_id=f"{prefix}/evidence/{evidence_id_str}",
                     **asset_folder,
                     resource_type="auto",
@@ -239,6 +275,7 @@ async def upload_evidence(
 
     # Create evidence record
     evidence = Evidence(
+        evidence_id=attempt["media_id"] if attempt else uuid4(),
         tenant_id=tenant_id,
         campaign_id=resolved_campaign_id,
         vendor_id=current_vendor.vendor_id,
@@ -485,10 +522,7 @@ async def upload_evidence(
     evidence.verification_confidence = verification_confidence
     evidence.verification_flags = verification_flags
 
-    await db.commit()
-    await db.refresh(evidence)
-
-    return {
+    result = {
         "evidence_id": str(evidence.evidence_id),
         "evidence_type": evidence.evidence_type,
         "verification_status": evidence.verification_status,
@@ -499,6 +533,10 @@ async def upload_evidence(
         "thumbnail_url": evidence.thumbnail_url,
         "message": "Evidence uploaded successfully",
     }
+    if attempt is not None:
+        await complete_upload_attempt(db, evidence.evidence_id, result)
+    await db.commit()
+    return result
 
 
 def _has_client_scope(client) -> bool:

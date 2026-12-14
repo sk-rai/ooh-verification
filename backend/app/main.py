@@ -91,6 +91,14 @@ app.include_router(tracks.router)
 app.include_router(verify_api.router)
 app.include_router(report_email.router)
 
+import os as _release_os
+
+if _release_os.getenv("GATE2_LINKED_V2_ENABLED", "false") == "true":
+    from app.gate2_release import install_gate2
+
+    install_gate2(app)
+
+
 # Startup event
 @app.on_event("startup")
 async def startup_event():

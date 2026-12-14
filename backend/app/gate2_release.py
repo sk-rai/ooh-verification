@@ -1,0 +1,70 @@
+"""Mount the reviewed Gate 2 v2 routes on the standard API."""
+
+from fastapi import APIRouter, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+
+from pipeline_api import app as pipeline_app, request_error, service_error, wire_error
+from pipeline_transport import WireError
+
+
+ROUTES = frozenset({
+    ("GET", "/api/v2/inspection-visits"),
+    ("GET", "/api/v2/campaigns/{campaign_id}/inspection-visits"),
+    ("GET", "/api/v2/inspection-visits/{visit_id}/package"),
+    ("POST", "/api/v2/inspection-visits/{visit_id}/capture-reservations"),
+    ("PUT", "/api/v2/inspection-visits/{visit_id}/capture-reservations/{reservation_id}/original"),
+    ("POST", "/api/v2/inspection-visits/{visit_id}/capture-reservations/{reservation_id}/finalize"),
+    ("POST", "/api/v2/inspection-visits/{visit_id}/submit"),
+    ("GET", "/api/v2/inspection-form-drafts"),
+    ("GET", "/api/v2/inspection-form-drafts/{draft_id}"),
+    ("POST", "/api/v2/inspection-form-drafts"),
+    ("PUT", "/api/v2/inspection-form-drafts/{draft_id}"),
+    ("POST", "/api/v2/inspection-form-drafts/{draft_id}/publish"),
+    ("GET", "/api/v2/inspection-form-versions"),
+    ("GET", "/api/v2/inspection-assignable-vendors"),
+    ("GET", "/api/v2/campaigns/{campaign_id}/inspections"),
+    ("POST", "/api/v2/campaigns/{campaign_id}/inspection-assignments"),
+})
+
+
+def install_gate2(app):
+    router = APIRouter()
+    seen = set()
+    for route in pipeline_app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        keys = {(method, route.path) for method in route.methods}
+        if not keys & ROUTES:
+            continue
+        if not keys <= ROUTES or keys & seen:
+            raise RuntimeError(f"Unexpected Gate 2 route registration: {keys}")
+        seen.update(keys)
+        router.routes.append(route)
+
+    if seen != ROUTES:
+        raise RuntimeError(f"Missing Gate 2 routes: {ROUTES - seen}")
+    app.include_router(router)
+
+    def is_gate2(request):
+        route = request.scope.get("route")
+        return isinstance(route, APIRoute) and (request.method, route.path) in ROUTES
+
+    def scoped_handler(original, gate2_handler):
+        async def handler(request, exc):
+            if is_gate2(request):
+                return await gate2_handler(request, exc)
+            return await original(request, exc)
+        return handler
+
+    for exception, handler in (
+        (HTTPException, service_error),
+        (RequestValidationError, request_error),
+    ):
+        original = app.exception_handlers.get(exception)
+        if original is None and exception is HTTPException:
+            from starlette.exceptions import HTTPException as StarletteHTTPException
+            original = app.exception_handlers[StarletteHTTPException]
+        app.add_exception_handler(exception, scoped_handler(original, handler))
+
+    app.add_exception_handler(WireError, wire_error)
