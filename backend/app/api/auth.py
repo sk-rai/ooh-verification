@@ -13,7 +13,7 @@ import uuid
 
 from app.core.database import get_db
 from app.core.security import (
-    hash_password, verify_password, create_access_token,
+    hash_password, verify_password, create_access_token, decode_access_token,
     otp_manager, challenge_manager, verify_ecdsa_signature,
     ACCESS_TOKEN_EXPIRE_MINUTES
 )
@@ -372,9 +372,36 @@ async def register_vendor_device(
     """
     tenant_id = get_current_tenant(request)
     
-    # Get vendor by device ID
+    # Temporary compatibility for the approved hosted staging fixture. Legacy
+    # Android saves an empty tenant after OTP login but sends its signed JWT.
+    vendor_query = select(Vendor).where(Vendor.device_id == data.device_id)
+    staging_legacy_enabled = os.getenv("GATE2_STAGING_LEGACY_DEVICE_ENABLED") == "true"
+    approved_actor = False
+    if staging_legacy_enabled:
+        approved_tenant = "5c5d9e45-649d-402a-9506-e9391fe80665"
+        approved_vendor = "G10000"
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        claims = decode_access_token(token) if scheme.lower() == "bearer" and token else None
+        approved_actor = bool(
+            claims and claims.get("type") == "vendor"
+            and claims.get("sub") == approved_vendor
+            and claims.get("vendor_id") == approved_vendor
+        )
+        if approved_actor:
+            explicit_tenant = request.headers.get("X-Tenant-ID")
+            if explicit_tenant and explicit_tenant != approved_tenant:
+                raise HTTPException(403, "STAGING_TENANT_MISMATCH")
+            await lock_active_tenant(db, uuid.UUID(approved_tenant))
+            tenant_id = approved_tenant
+            vendor_query = vendor_query.where(
+                Vendor.vendor_id == approved_vendor,
+                Vendor.status == VendorStatus.ACTIVE,
+                Vendor.device_verified.is_(True),
+            )
+
+    # Preserve the device binding and tenant restriction for every registration.
     result = await db.execute(
-        select(Vendor).where(Vendor.device_id == data.device_id, Vendor.tenant_id == tenant_id)
+        vendor_query.where(Vendor.tenant_id == tenant_id)
         .with_for_update().execution_options(populate_existing=True)
     )
     vendor = result.scalar_one_or_none()
@@ -384,6 +411,10 @@ async def register_vendor_device(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Vendor not found for this device"
         )
+
+    if (staging_legacy_enabled and vendor.vendor_id == approved_vendor
+            and str(vendor.tenant_id) == approved_tenant and not approved_actor):
+        raise HTTPException(403, "STAGING_VENDOR_AUTH_REQUIRED")
 
     # Append a new key VERSION to the device_keys history (never destroy old keys),
     # so evidence signed under a prior key stays verifiable after re-registration.
