@@ -20,4 +20,5 @@ GRANT SELECT, INSERT ON inspection_capture_receipt, inspection_document_revision
 GRANT SELECT, INSERT, UPDATE ON inspection_visit_submission TO :"runtime_role";
 GRANT UPDATE ON evidence TO :"runtime_role";
 GRANT SELECT, INSERT ON gps_tracks TO :"runtime_role";
+GRANT SELECT, INSERT, UPDATE ON vendor_tracks TO :"runtime_role";
 COMMIT;
