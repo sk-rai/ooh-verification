@@ -186,29 +186,44 @@ async def sync_track(
 
     today = date.today()
 
-    # Find or create today's track
+    # Serialize syncs for this vendor, including creation of the first daily row.
+    await db.execute(
+        select(Vendor.vendor_id).where(
+            Vendor.vendor_id == vendor.vendor_id,
+            Vendor.tenant_id == tenant_id,
+        ).with_for_update()
+    )
     result = await db.execute(
         select(VendorTrack).where(
             VendorTrack.vendor_id == vendor.vendor_id,
+            VendorTrack.tenant_id == tenant_id,
             VendorTrack.track_date == today,
         )
     )
     track = result.scalar_one_or_none()
 
+    # Assign a new list: in-place mutation of a plain JSONB value is not tracked
+    # by SQLAlchemy. Keep previously stored samples and ignore timestamp retries.
+    points = list(track.points or []) if track else []
+    seen_timestamps = {p.get("timestamp_ms") for p in points if p.get("timestamp_ms") is not None}
+    for point in data.points:
+        timestamp = point.get("timestamp_ms")
+        if timestamp is not None and timestamp in seen_timestamps:
+            continue
+        points.append(point)
+        if timestamp is not None:
+            seen_timestamps.add(timestamp)
+
     if track:
-        # Append points
-        existing_points = track.points or []
-        existing_points.extend(data.points)
-        track.points = existing_points
-        track.point_count = len(existing_points)
+        track.points = points
+        track.point_count = len(points)
     else:
-        # Create new track for today
         track = VendorTrack(
             tenant_id=tenant_id,
             vendor_id=vendor.vendor_id,
             track_date=today,
-            points=data.points,
-            point_count=len(data.points),
+            points=points,
+            point_count=len(points),
             status="active",
         )
         db.add(track)
