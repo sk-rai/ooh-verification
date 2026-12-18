@@ -37,6 +37,26 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 
+STAGING_LEGACY_VENDOR = "G10000"
+STAGING_LEGACY_TENANT = "5c5d9e45-649d-402a-9506-e9391fe80665"
+
+
+async def resolve_device_login_tenant(request: Request, db: AsyncSession, vendor_id: str):
+    """Resolve the approved pre-auth staging fixture; possession is checked by ECDSA."""
+    tenant_id = get_current_tenant(request)
+    scoped = (
+        os.getenv("GATE2_STAGING_LEGACY_DEVICE_ENABLED") == "true"
+        and vendor_id == STAGING_LEGACY_VENDOR
+    )
+    if scoped:
+        explicit_tenant = request.headers.get("X-Tenant-ID")
+        if explicit_tenant and explicit_tenant != STAGING_LEGACY_TENANT:
+            raise HTTPException(403, "STAGING_TENANT_MISMATCH")
+        await lock_active_tenant(db, uuid.UUID(STAGING_LEGACY_TENANT))
+        tenant_id = STAGING_LEGACY_TENANT
+    return tenant_id, scoped
+
+
 
 @router.post("/register", response_model=ClientResponse, status_code=status.HTTP_201_CREATED)
 async def register_client(
@@ -378,8 +398,8 @@ async def register_vendor_device(
     staging_legacy_enabled = os.getenv("GATE2_STAGING_LEGACY_DEVICE_ENABLED") == "true"
     approved_actor = False
     if staging_legacy_enabled:
-        approved_tenant = "5c5d9e45-649d-402a-9506-e9391fe80665"
-        approved_vendor = "G10000"
+        approved_tenant = STAGING_LEGACY_TENANT
+        approved_vendor = STAGING_LEGACY_VENDOR
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
         claims = decode_access_token(token) if scheme.lower() == "bearer" and token else None
         approved_actor = bool(
@@ -460,8 +480,8 @@ async def vendor_request_challenge(
         - Device must be registered (device_id + public_key set)
         - Vendor must have completed first OTP login (device_verified=True)
     """
-    tenant_id = get_current_tenant(request)
-    
+    tenant_id, _ = await resolve_device_login_tenant(request, db, data.vendor_id)
+
     # Verify vendor exists with this device
     result = await db.execute(
         select(Vendor).where(
@@ -524,8 +544,8 @@ async def vendor_device_login(
         - Req 1.4: Vendor authentication (device-attested variant)
         - Req 12.6: Public key verification
     """
-    tenant_id = get_current_tenant(request)
-    
+    tenant_id, scoped = await resolve_device_login_tenant(request, db, data.vendor_id)
+
     # Validate challenge
     if not challenge_manager.validate(data.challenge, data.vendor_id, data.device_id):
         raise HTTPException(
@@ -533,14 +553,16 @@ async def vendor_device_login(
             detail="Invalid or expired challenge"
         )
     
-    # Get vendor
-    result = await db.execute(
-        select(Vendor).where(
-            Vendor.vendor_id == data.vendor_id,
-            Vendor.tenant_id == tenant_id,
-            Vendor.device_id == data.device_id
-        )
+    # Get the vendor bound to the current device. For the staging fixture,
+    # keep the binding and active status locked until signature verification commits.
+    vendor_query = select(Vendor).where(
+        Vendor.vendor_id == data.vendor_id,
+        Vendor.tenant_id == tenant_id,
+        Vendor.device_id == data.device_id,
     )
+    if scoped:
+        vendor_query = vendor_query.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(vendor_query)
     vendor = result.scalar_one_or_none()
     
     if not vendor:
@@ -549,6 +571,9 @@ async def vendor_device_login(
             detail="Vendor not found"
         )
     
+    if scoped and (vendor.status != VendorStatus.ACTIVE or not vendor.device_verified):
+        raise HTTPException(403, "STAGING_DEVICE_NOT_VERIFIED")
+
     if not vendor.public_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

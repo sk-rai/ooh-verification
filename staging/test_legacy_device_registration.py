@@ -3,14 +3,17 @@
 Run from backend with PYTHONPATH=. python ../staging/test_legacy_device_registration.py.
 """
 import os
+import base64
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException, Request
-from app.api.auth import register_vendor_device
-from app.core.security import create_access_token
-from app.schemas.auth import VendorRegisterDevice
+from app.api.auth import register_vendor_device, vendor_request_challenge, vendor_device_login
+from app.core.security import create_access_token, decode_access_token
+from app.schemas.auth import VendorRegisterDevice, ChallengeRequest, DeviceLoginRequest
 from app.models.vendor import VendorStatus
 
 TENANT = "5c5d9e45-649d-402a-9506-e9391fe80665"
@@ -92,6 +95,104 @@ class LegacyRegistrationTests(unittest.IsolatedAsyncioTestCase):
                 await register_vendor_device(self.data, request("G10000"), self.db)
         self.assertEqual(error.exception.status_code, 404)
         self.assertEqual(set(self.db.execute.await_args.args[0].compile().params.values()), {"bound-device", DEFAULT_TENANT})
+        self.lock_active.assert_not_awaited()
+
+
+class LegacyDeviceLoginTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.private_key = ec.generate_private_key(ec.SECP256R1())
+        public_key = self.private_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode()
+        self.vendor = Mock(vendor_id="G10000", tenant_id=UUID(TENANT),
+                           status=VendorStatus.ACTIVE, device_verified=True,
+                           public_key=public_key)
+        self.db = AsyncMock()
+        self.db.execute.return_value = Mock()
+        self.db.execute.return_value.scalar_one_or_none.return_value = self.vendor
+        self.flag = patch.dict(os.environ, {FLAG: "true"})
+        self.flag.start()
+        self.addCleanup(self.flag.stop)
+        self.lock = patch("app.api.auth.lock_active_tenant", new_callable=AsyncMock)
+        self.lock_active = self.lock.start()
+        self.addCleanup(self.lock.stop)
+
+    async def issue_challenge(self):
+        result = await vendor_request_challenge(
+            ChallengeRequest(vendor_id="G10000", device_id="bound-device"), request(), self.db
+        )
+        self.assertEqual(set(self.db.execute.await_args.args[0].compile().params.values()),
+                         {"G10000", "bound-device", TENANT})
+        return result["challenge"]
+
+    def signed_request(self, challenge, private_key=None, device_id="bound-device"):
+        key = private_key or self.private_key
+        signature = key.sign(challenge.encode(), ec.ECDSA(hashes.SHA256()))
+        return DeviceLoginRequest(vendor_id="G10000", device_id=device_id,
+                                  challenge=challenge, signature=base64.b64encode(signature).decode())
+
+    async def test_real_signature_and_single_use_challenge(self):
+        challenge = await self.issue_challenge()
+        data = self.signed_request(challenge)
+        result = await vendor_device_login(data, request(), self.db)
+        self.assertEqual(result["tenant_id"], UUID(TENANT))
+        claims = decode_access_token(result["access_token"])
+        self.assertEqual(claims["sub"], "G10000")
+        self.assertEqual(claims["auth_method"], "device_attestation")
+        self.assertIsNotNone(self.db.execute.await_args.args[0]._for_update_arg)
+        self.db.commit.assert_awaited_once()
+        with self.assertRaises(HTTPException) as error:
+            await vendor_device_login(data, request(), self.db)
+        self.assertEqual(error.exception.status_code, 401)
+        self.db.commit.assert_awaited_once()
+
+    async def test_wrong_key_denied(self):
+        data = self.signed_request(await self.issue_challenge(), ec.generate_private_key(ec.SECP256R1()))
+        with self.assertRaises(HTTPException) as error:
+            await vendor_device_login(data, request(), self.db)
+        self.assertEqual(error.exception.status_code, 401)
+        self.db.commit.assert_not_awaited()
+
+    async def test_wrong_tenant_denied_at_both_steps(self):
+        data = ChallengeRequest(vendor_id="G10000", device_id="bound-device")
+        with self.assertRaises(HTTPException) as error:
+            await vendor_request_challenge(data, request(tenant=DEFAULT_TENANT), self.db)
+        self.assertEqual(error.exception.status_code, 403)
+        login = self.signed_request(await self.issue_challenge())
+        with self.assertRaises(HTTPException) as error:
+            await vendor_device_login(login, request(tenant=DEFAULT_TENANT), self.db)
+        self.assertEqual(error.exception.status_code, 403)
+        self.db.commit.assert_not_awaited()
+
+    async def test_device_mismatch_denied(self):
+        challenge = await self.issue_challenge()
+        data = self.signed_request(challenge, device_id="other-device")
+        with self.assertRaises(HTTPException) as error:
+            await vendor_device_login(data, request(), self.db)
+        self.assertEqual(error.exception.status_code, 401)
+        self.db.execute.return_value.scalar_one_or_none.return_value = None
+        with self.assertRaises(HTTPException) as error:
+            await vendor_request_challenge(ChallengeRequest(vendor_id="G10000", device_id="other-device"), request(), self.db)
+        self.assertEqual(error.exception.status_code, 404)
+        self.db.commit.assert_not_awaited()
+
+    async def test_revoked_verification_denied_after_challenge(self):
+        data = self.signed_request(await self.issue_challenge())
+        self.vendor.device_verified = False
+        with self.assertRaises(HTTPException) as error:
+            await vendor_device_login(data, request(), self.db)
+        self.assertEqual(error.exception.status_code, 403)
+        self.db.commit.assert_not_awaited()
+
+    async def test_other_vendor_and_disabled_flag_keep_default_tenant(self):
+        self.db.execute.return_value.scalar_one_or_none.return_value = None
+        for vendor_id, flag in (("OTHER1", "true"), ("G10000", "false")):
+            with patch.dict(os.environ, {FLAG: flag}):
+                with self.assertRaises(HTTPException) as error:
+                    await vendor_request_challenge(ChallengeRequest(vendor_id=vendor_id, device_id="bound-device"), request(), self.db)
+                self.assertEqual(error.exception.status_code, 404)
+                self.assertEqual(set(self.db.execute.await_args.args[0].compile().params.values()),
+                                 {vendor_id, "bound-device", DEFAULT_TENANT})
         self.lock_active.assert_not_awaited()
 
 
