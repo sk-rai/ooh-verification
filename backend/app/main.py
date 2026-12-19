@@ -11,6 +11,7 @@ from fastapi import Request
 import os
 
 from app.api import auth, clients, vendors, campaigns, photos, subscriptions, webhooks, reports, campaign_locations, tenants, assignments, bulk, admin, vendor_campaigns, integrity, analytics, admin_queue, app_config, evidence, site_visits, tracks, verify_api, report_email, inspection_capture
+from app.api import admin_demo_forms
 from app.core.database import close_db
 from app.core.config import settings
 from app.middleware.tenant_context import TenantContextMiddleware
@@ -76,6 +77,7 @@ app.include_router(campaign_locations.router)
 app.include_router(assignments.router)
 app.include_router(bulk.router)
 app.include_router(admin.router)
+app.include_router(admin_demo_forms.router)
 app.include_router(photos.router)
 app.include_router(subscriptions.router)
 app.include_router(webhooks.router)

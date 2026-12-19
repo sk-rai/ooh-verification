@@ -1,0 +1,199 @@
+{
+  "demo_id": "escalator-step-skirt-service",
+  "demo_version": 1,
+  "title": "Escalator step-skirt service",
+  "summary": "A two-point preventive maintenance record with optional routine photos and required exception photos.",
+  "scope": "A focused escalator clearance record using the approved service method. The customer-defined assessment criteria govern the recorded result.",
+  "asset_reference": "DEMO-ESC-03",
+  "observations": [
+    {
+      "ordinal": 1,
+      "title": "Left step-to-skirt observation",
+      "prompt": "Record the measured clearance at the designated left-side observation point."
+    },
+    {
+      "ordinal": 2,
+      "title": "Right step-to-skirt observation",
+      "prompt": "Record the measured clearance at the designated right-side observation point."
+    }
+  ],
+  "sources": [
+    {
+      "title": "Hong Kong EMSD - lift and escalator maintenance examples",
+      "url": "https://bestpractice.emsd.gov.hk/en/lift-and-escalator-installations/useful-forms",
+      "relevance": "Public preventive-maintenance guidance, including step and skirt clearance."
+    },
+    {
+      "title": "TÜV SÜD - Escalator and moving walkway inspections",
+      "url": "https://www.tuvsud.com/en-gb/industries/real-estate/inspection-services/escalators-moving-walkways-inspections",
+      "relevance": "Public overview of mechanical and safety examination themes."
+    },
+    {
+      "title": "Liftinstituut - inspection application forms",
+      "url": "https://www.liftinstituut.nl/aanvraagformulieren-keuringen/",
+      "relevance": "Installation, initial examination and modification workflows."
+    }
+  ],
+  "profile": "tc-inspection-semantics-v1",
+  "execution_scope": "Two issued observations in the current v2 authoring profile. Observation descriptions and sample asset reference are demo context; the server allocates the actual repeat-item UUIDs. The Android renderer currently presents numbered observations.",
+  "use_notice": "Original TrustCapture demonstration template. Illustrative, customer-defined criteria only; not a statutory checklist, certification, accredited inspection or instructions for working on equipment. Photo capture must be permitted by the site and safe for the task.",
+  "draft": {
+    "title": "Escalator step-skirt service",
+    "rules": {
+      "rule_version": 1,
+      "required_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "fields": [
+        {
+          "id": "result",
+          "type": "enum",
+          "options": [
+            "PASS",
+            "FAIL",
+            "NA"
+          ],
+          "required": true,
+          "scope": "item"
+        },
+        {
+          "id": "measurement",
+          "type": "decimal",
+          "scale": 2,
+          "unit": "mm",
+          "visible_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "required_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "scope": "item"
+        },
+        {
+          "id": "severity",
+          "type": "enum",
+          "options": [
+            "minor",
+            "major"
+          ],
+          "visible_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "required_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "scope": "item"
+        },
+        {
+          "id": "explanation",
+          "type": "text",
+          "visible_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "required_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "scope": "item"
+        }
+      ],
+      "slots": [
+        {
+          "id": "photo",
+          "field_id": "result",
+          "required_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "FAIL"
+            ]
+          },
+          "visible_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

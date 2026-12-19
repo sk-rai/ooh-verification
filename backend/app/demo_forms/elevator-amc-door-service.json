@@ -1,0 +1,192 @@
+{
+  "demo_id": "elevator-amc-door-service",
+  "demo_version": 1,
+  "title": "Elevator AMC door service",
+  "summary": "A recurring maintenance record for two entrance-related observations on one lift.",
+  "scope": "A focused service verification example for a qualified technician, recording observed condition and a measured door clearance against customer-approved criteria.",
+  "asset_reference": "DEMO-LIFT-02",
+  "observations": [
+    {
+      "ordinal": 1,
+      "title": "Car entrance",
+      "prompt": "Record the car-door running clearance at the designated service check point."
+    },
+    {
+      "ordinal": 2,
+      "title": "Landing entrance",
+      "prompt": "Record the landing-door running clearance at the designated service check point."
+    }
+  ],
+  "sources": [
+    {
+      "title": "TÜV SÜD - Lift inspection checklist",
+      "url": "https://www.tuvsud.com/en-sg/knowledge-hub/articles/lift-inspection-checklist",
+      "relevance": "Public maintenance themes and door observations."
+    },
+    {
+      "title": "Hong Kong EMSD - lift and escalator maintenance examples",
+      "url": "https://bestpractice.emsd.gov.hk/en/lift-and-escalator-installations/useful-forms",
+      "relevance": "Public preventive-maintenance guidance, including step and skirt clearance."
+    }
+  ],
+  "profile": "tc-inspection-semantics-v1",
+  "execution_scope": "Two issued observations in the current v2 authoring profile. Observation descriptions and sample asset reference are demo context; the server allocates the actual repeat-item UUIDs. The Android renderer currently presents numbered observations.",
+  "use_notice": "Original TrustCapture demonstration template. Illustrative, customer-defined criteria only; not a statutory checklist, certification, accredited inspection or instructions for working on equipment. Photo capture must be permitted by the site and safe for the task.",
+  "draft": {
+    "title": "Elevator AMC door service",
+    "rules": {
+      "rule_version": 1,
+      "required_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "fields": [
+        {
+          "id": "result",
+          "type": "enum",
+          "options": [
+            "PASS",
+            "FAIL",
+            "NA"
+          ],
+          "required": true,
+          "scope": "item"
+        },
+        {
+          "id": "measurement",
+          "type": "decimal",
+          "scale": 2,
+          "unit": "mm",
+          "visible_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "required_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "scope": "item"
+        },
+        {
+          "id": "severity",
+          "type": "enum",
+          "options": [
+            "minor",
+            "major"
+          ],
+          "visible_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "required_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "scope": "item"
+        },
+        {
+          "id": "explanation",
+          "type": "text",
+          "visible_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "required_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "scope": "item"
+        }
+      ],
+      "slots": [
+        {
+          "id": "photo",
+          "field_id": "result",
+          "required_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "FAIL"
+            ]
+          },
+          "visible_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "FAIL"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

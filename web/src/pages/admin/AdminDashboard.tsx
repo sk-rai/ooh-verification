@@ -1,3 +1,4 @@
+import AdminDemoForms from './AdminDemoForms'
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 
@@ -337,6 +338,8 @@ export default function AdminDashboard() {
           padding: '8px 16px', borderRadius: 6, cursor: 'pointer', fontSize: 13
         }}>Logout</button>
       </div>
+
+      <AdminDemoForms apiBase={API_BASE} />
 
       {/* Platform Overview - Clickable Cards */}
       <div style={{ color: '#94a3b8', fontSize: 12, textTransform: 'uppercase', marginBottom: 8, letterSpacing: 1 }}>

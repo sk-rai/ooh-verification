@@ -1,0 +1,196 @@
+{
+  "demo_id": "lift-handover-threshold-review",
+  "demo_version": 1,
+  "title": "Lift handover threshold review",
+  "summary": "A commissioning-readiness record with contextual evidence at each accessible entrance.",
+  "scope": "A limited handover observation record. Capture two threshold/alignment measurements using the installer-approved procedure, and attach contextual evidence for each accessible point.",
+  "asset_reference": "DEMO-LIFT-NEW-01",
+  "observations": [
+    {
+      "ordinal": 1,
+      "title": "Entrance 1 threshold",
+      "prompt": "Record the measured threshold alignment at handover check point 1."
+    },
+    {
+      "ordinal": 2,
+      "title": "Entrance 2 threshold",
+      "prompt": "Record the measured threshold alignment at handover check point 2."
+    }
+  ],
+  "sources": [
+    {
+      "title": "Liftinstituut - inspection application forms",
+      "url": "https://www.liftinstituut.nl/aanvraagformulieren-keuringen/",
+      "relevance": "Installation, initial examination and modification workflows."
+    },
+    {
+      "title": "TÜV SÜD - Lift inspection checklist",
+      "url": "https://www.tuvsud.com/en-sg/knowledge-hub/articles/lift-inspection-checklist",
+      "relevance": "Public maintenance themes and door observations."
+    }
+  ],
+  "profile": "tc-inspection-semantics-v1",
+  "execution_scope": "Two issued observations in the current v2 authoring profile. Observation descriptions and sample asset reference are demo context; the server allocates the actual repeat-item UUIDs. The Android renderer currently presents numbered observations.",
+  "use_notice": "Original TrustCapture demonstration template. Illustrative, customer-defined criteria only; not a statutory checklist, certification, accredited inspection or instructions for working on equipment. Photo capture must be permitted by the site and safe for the task.",
+  "draft": {
+    "title": "Lift handover threshold review",
+    "rules": {
+      "rule_version": 1,
+      "required_capabilities": [
+        "repeat-same-item",
+        "conditional-photo",
+        "fixed-scale-decimal"
+      ],
+      "fields": [
+        {
+          "id": "result",
+          "type": "enum",
+          "options": [
+            "PASS",
+            "FAIL",
+            "NA"
+          ],
+          "required": true,
+          "scope": "item"
+        },
+        {
+          "id": "measurement",
+          "type": "decimal",
+          "scale": 2,
+          "unit": "mm",
+          "visible_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "required_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "scope": "item"
+        },
+        {
+          "id": "severity",
+          "type": "enum",
+          "options": [
+            "minor",
+            "major"
+          ],
+          "visible_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "required_if": {
+            "all": [
+              {
+                "eq": [
+                  {
+                    "scope": "item",
+                    "field": "result"
+                  },
+                  "FAIL"
+                ]
+              },
+              {
+                "not": {
+                  "eq": [
+                    {
+                      "scope": "item",
+                      "field": "result"
+                    },
+                    "NA"
+                  ]
+                }
+              }
+            ]
+          },
+          "scope": "item"
+        },
+        {
+          "id": "explanation",
+          "type": "text",
+          "visible_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "required_if": {
+            "eq": [
+              {
+                "scope": "item",
+                "field": "result"
+              },
+              "NA"
+            ]
+          },
+          "scope": "item"
+        }
+      ],
+      "slots": [
+        {
+          "id": "photo",
+          "field_id": "result",
+          "required_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          },
+          "visible_if": {
+            "not": {
+              "eq": [
+                {
+                  "scope": "item",
+                  "field": "result"
+                },
+                "NA"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
