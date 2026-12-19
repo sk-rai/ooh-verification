@@ -17,8 +17,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/alembic.ini .
 COPY backend/alembic/ alembic/
 COPY backend/app/ app/
-COPY backend/start.sh .
-RUN chmod +x start.sh
+COPY backend/start_gate2.sh .
+RUN chmod +x start_gate2.sh
 
 # Create non-root user
 COPY docs/gate-2/ /app/gate2/
@@ -34,4 +34,4 @@ EXPOSE ${PORT}
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:${PORT}/health || exit 1
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["./start_gate2.sh"]
