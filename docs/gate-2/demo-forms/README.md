@@ -37,9 +37,21 @@ The admin dashboard's **Demo inspection forms** section downloads both formats u
 
 Run `python docs/gate-2/demo-forms/generate_pdfs.py` with ReportLab installed to regenerate the printable PDFs. From the repository root, run `PYTHONPATH="$PWD/backend:$PWD/docs/gate-2/integration" python3 -B docs/gate-2/demo-forms/verify.py` for the local authentication, route and draft checks.
 
+## Production acceptance — closed 20 December 2026
+
+The API and static web deployments succeeded at commit `dd9d39850c57ab8acd3698fdfcb71842fd100006` on `codex/gate2-demo-form-library`.
+
+- Production API deployment started at 14:31:43 IST and static web deployment at 14:34:55 IST. Both became Live. The production schema remains at `034_evidence_upload_attempt`.
+- `/health` and Android version 19 version-check returned HTTP 200. Campaign media upload and GPS routes remain registered, with linked v2 and v3 disabled.
+- All three admin GET endpoints appeared in production OpenAPI with authentication. Anonymous catalogue, JSON and PDF requests returned HTTP 403.
+- The founder signed in to the production Super Admin dashboard, opened the demo library, and successfully downloaded all three JSON/PDF pairs. The screenshots showed the three cards and buttons correctly displayed.
+- SHA-256 comparison of the six downloaded files against their pinned repository assets returned an exact match for every file. The founder also confirmed the rendered PDFs and displayed forms.
+
+This closes the admin-only demonstration catalogue milestone. The original release supports two-observation v2 draft examples with conditional photo rules; customer-facing issuance and additional Android photo-policy variants remain acceptance work. Dependency remediation is also tracked separately: the Dec 20 runtime-only npm audit reported 22 findings (3 critical, 11 high, 8 moderate); no dependency update was made during the demo rollout.
+
 ## Next release work
 
-1. Deploy and exercise the admin-only library separately from customer-facing linked v2, after reviewing the backend and admin web build.
+1. Completed: deploy and exercise the admin-only library separately from customer-facing linked v2.
 2. Expose a production owner form-builder workflow through the authenticated regular dashboard. Reuse the validated draft/publish contract, resolve the actual owner's tenant context, and remove the development-only campaign tab restriction for an approved pilot.
 3. Coordinate Android version 20 on the existing two-observation contract. Test one synthetic linked AMC visit end-to-end, including offline evidence and exact retry, then exercise the different photo policies. Preserve media-only behavior.
 4. Extend observation labels/identity, section and component count, typed field rendering, template preview, portable sealed reports, and customer-approved acceptance criteria based on pilot feedback. Keep statutory certification workflows and v3 activation separate.
