@@ -18,7 +18,7 @@ from app.core.inspection_authz import lock_active_tenant
 from app.services.inspection_submission import utc_timestamp
 
 from pipeline_evidence import configuration
-from pipeline_transport import IDENTIFIER, PROFILE, WireError, WireModel, uuid_text
+from pipeline_transport import VENDOR_IDENTIFIER, PROFILE, WireError, WireModel, uuid_text
 
 router = APIRouter(prefix="/api/v2")
 multi_authoring_router = APIRouter(prefix="/api/v3")
@@ -551,7 +551,7 @@ async def lock_campaign_membership(db, params):
 async def create_assignment(
     body, form_version_ids, owner, db, idempotency_key, *, campaign_id=None,
 ):
-    if not IDENTIFIER.fullmatch(body.vendor_id):
+    if not VENDOR_IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
     versions = [wire_uuid(value) for value in form_version_ids]
     await lock_active_tenant(db, owner.tenant_id)

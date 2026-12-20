@@ -80,3 +80,11 @@ class PipelineEvidenceTest(unittest.TestCase):
         self.assertEqual(inactive["evidence_bindings"], [])
         self.assertEqual(inactive["submission_projection"]["items"][1]["answers"],
                          {"result": "NA", "explanation": "Synthetic N/A"})
+
+    def test_digit_leading_vendor_exact_binding(self):
+        self.package["vendor_id"] = self.receipt["vendor_id"] = "9BIZMV"
+        active = self.evaluate([self.offer(self.b)], {self.evidence_id: self.receipt})
+        self.assertTrue(active["can_submit"])
+        self.assertEqual(active["evidence_bindings"][0]["vendor_id"], "9BIZMV")
+        mismatched = self.receipt | {"vendor_id": "ABIZMV"}
+        self.assertFalse(self.evaluate([self.offer(self.b)], {self.evidence_id: mismatched})["can_submit"])

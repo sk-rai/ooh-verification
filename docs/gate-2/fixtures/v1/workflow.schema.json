@@ -326,7 +326,8 @@
           "$ref": "#/$defs/id"
         },
         "vendor_id": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
         },
         "visit_id": {
           "$ref": "#/$defs/id"
@@ -450,7 +451,8 @@
           "$ref": "#/$defs/id"
         },
         "vendor_id": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
         },
         "visit_id": {
           "$ref": "#/$defs/id"
@@ -521,7 +523,8 @@
           "$ref": "#/$defs/id"
         },
         "vendor_id": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
         },
         "visit_id": {
           "$ref": "#/$defs/id"

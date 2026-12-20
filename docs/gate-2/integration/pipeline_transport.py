@@ -13,6 +13,7 @@ PROFILE = "tc-inspection-semantics-v1"
 MAX_GENERATION = 9007199254740991
 MAX_REQUEST_BYTES = 256 * 1024
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+VENDOR_IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 class WireError(ValueError):

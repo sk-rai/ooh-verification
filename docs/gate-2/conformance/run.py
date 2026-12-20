@@ -10,6 +10,7 @@ SCOPE = ("tenant_id", "owner_client_id", "vendor_id", "visit_id", "assignment_id
          "generation", "document_instance_id")
 MISSING = object()
 ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+VENDOR_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 class Rejection(ValueError):
@@ -137,7 +138,9 @@ def configuration(package, case):
     fields, slots = package.get("fields"), package.get("slots")
     repeat_ids = package.get("repeat_items")
     required = package.get("required_capabilities")
-    if not (all(identifier(package.get(key)) for key in SCOPE if key != "generation")
+    if not (all(identifier(package.get(key)) for key in SCOPE if key not in ("generation", "vendor_id"))
+            and isinstance(package.get("vendor_id"), str)
+            and VENDOR_ID.fullmatch(package["vendor_id"])
             and identifier(package.get("form_version_id"))
             and type(package.get("generation")) is int and 0 < package["generation"] < 2**53
             and all(isinstance(x, list) for x in (fields, slots, repeat_ids, required))

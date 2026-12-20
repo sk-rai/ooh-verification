@@ -23,7 +23,7 @@ from pipeline_authoring import client_profile_router, multi_authoring_router, ro
 from pipeline_pilot import pilot_scope
 from pipeline_evidence import evaluate_submission
 from pipeline_transport import (
-    IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
+    VENDOR_IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
     MultiDocumentSubmission, Submission, parse_submission,
     negotiated_capabilities, require_same_attempt, uuid_text,
 )
@@ -84,7 +84,7 @@ async def authorized_visit(db, actor, visit_id, owner, assignment, generation):
         raise WireError(422, "INVALID_REQUEST") from error
     if type(generation) is not int or not 1 <= generation <= MAX_GENERATION:
         raise WireError(422, "INVALID_REQUEST")
-    if not IDENTIFIER.fullmatch(actor.vendor_id):
+    if not VENDOR_IDENTIFIER.fullmatch(actor.vendor_id):
         raise WireError(403, "VENDOR_INACTIVE")
     visit = await lock_vendor_visit_access(
         db, tenant_id=actor.tenant_id, vendor_id=actor.vendor_id, visit_id=ids[0],
@@ -151,7 +151,7 @@ async def list_campaign_assignments(
 
 
 async def discover_v2_assignments(actor, db, limit, after_visit_id, *, campaign_id=None):
-    if actor.status.value != "active" or not IDENTIFIER.fullmatch(actor.vendor_id):
+    if actor.status.value != "active" or not VENDOR_IDENTIFIER.fullmatch(actor.vendor_id):
         raise WireError(403, "VENDOR_INACTIVE")
     try:
         cursor = UUID(uuid_text(after_visit_id)) if after_visit_id is not None else None
@@ -234,7 +234,7 @@ async def list_multi_document_assignments(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     after_visit_id: str | None = None,
 ):
-    if actor.status.value != "active" or not IDENTIFIER.fullmatch(actor.vendor_id):
+    if actor.status.value != "active" or not VENDOR_IDENTIFIER.fullmatch(actor.vendor_id):
         raise WireError(403, "VENDOR_INACTIVE")
     try:
         cursor = UUID(uuid_text(after_visit_id)) if after_visit_id is not None else None
