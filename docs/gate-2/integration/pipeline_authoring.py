@@ -5,11 +5,14 @@ import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import Field, field_validator
 from sqlalchemy import text
 
 from app.core.database import get_db
+from app.api.admin_demo_forms import DEMO_IDS, demo_path
+from app.services.inspection_original_storage import get_inspection_original_storage
+from pipeline_pilot import pilot_scope, require_pilot_campaign
 from app.core.deps import get_current_client
 from app.core.inspection_authz import lock_active_tenant
 from app.services.inspection_submission import utc_timestamp
@@ -25,6 +28,9 @@ Database = Annotated[object, Depends(get_db)]
 async def get_owner(request: Request, owner=Depends(get_current_client)):
     if str(owner.tenant_id) != str(request.state.tenant_id):
         raise WireError(403, "TENANT_SCOPE_MISMATCH")
+    pilot = pilot_scope()
+    if pilot and owner.email.lower() != pilot.owner_email:
+        raise WireError(403, "INSPECTION_PILOT_UNAVAILABLE")
     return owner
 
 
@@ -353,7 +359,8 @@ async def list_assignable_vendors(owner: Owner, db: Database):
         SELECT v.vendor_id,v.name FROM vendors v
         WHERE {ASSIGNABLE_VENDOR} ORDER BY v.name,v.vendor_id
     """), scope(owner))).mappings().all()
-    return {"vendors": [dict(row) for row in rows]}
+    pilot = pilot_scope()
+    return {"vendors": [dict(row) for row in rows if not pilot or row["vendor_id"] == pilot.vendor_id]}
 
 
 async def recall_assignment(db, attempt):
@@ -408,6 +415,8 @@ async def list_campaign_inspections(
         "cursor": wire_uuid(after_visit_id) if after_visit_id is not None else None,
         "limit": limit + 1,
     }
+    pilot = require_pilot_campaign(params["campaign"])
+    params["pilot_vendor"] = pilot.vendor_id if pilot else None
     await lock_active_tenant(db, owner.tenant_id)
 
     campaign = (await db.execute(text("""
@@ -453,6 +462,7 @@ async def list_campaign_inspections(
         LEFT JOIN public.inspection_visit_submission s ON s.visit_id = l.visit_id AND s.sealed
         WHERE l.campaign_id = :campaign AND l.tenant_id = :tenant
           AND l.owner_client_id = :owner
+          AND (CAST(:pilot_vendor AS text) IS NULL OR a.vendor_id = :pilot_vendor)
           AND (CAST(:cursor AS uuid) IS NULL OR l.visit_id > CAST(:cursor AS uuid))
         ORDER BY l.visit_id
         LIMIT :limit
@@ -490,7 +500,7 @@ async def list_campaign_inspections(
         "issuance_open": issuance_open,
         "assignable_memberships": [
             dict(row) | {"campaign_assignment_id": str(row["campaign_assignment_id"])}
-            for row in memberships
+            for row in memberships if not pilot or row["vendor_id"] == pilot.vendor_id
         ],
         "inspections": inspections,
         "next_after_visit_id": inspections[-1]["visit_id"] if len(rows) > limit else None,
@@ -505,9 +515,13 @@ async def assign_campaign_inspection(
         pattern=r"^[A-Za-z0-9_-]+$",
     )],
 ):
+    campaign = wire_uuid(campaign_id)
+    pilot = require_pilot_campaign(campaign)
+    if pilot and body.vendor_id != pilot.vendor_id:
+        raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
     return await create_assignment(
         body, [body.form_version_id], owner, db, idempotency_key,
-        campaign_id=wire_uuid(campaign_id),
+        campaign_id=campaign,
     )
 
 
@@ -1139,3 +1153,73 @@ async def issue_correction(
         """), slot_params)
     await db.commit()
     return response
+
+
+@router.get("/inspection-owner-context")
+async def inspection_owner_context(owner: Owner):
+    pilot = pilot_scope()
+    return {"tenant_id": str(owner.tenant_id), "owner_client_id": str(owner.client_id),
+            "pilot_campaign_id": str(pilot.campaign_id) if pilot else None}
+
+
+@router.get("/inspection-demo-templates")
+async def inspection_demo_templates(owner: Owner):
+    templates = []
+    for demo_id in DEMO_IDS:
+        packet = json.loads(demo_path(demo_id, "json").read_text(encoding="utf-8"))
+        templates.append({key: packet[key] for key in ("demo_id", "title", "summary", "observations", "draft")})
+    return {"templates": templates}
+
+
+async def linked_owner_report(campaign_id, visit_id, owner, db):
+    campaign = wire_uuid(campaign_id)
+    pilot = require_pilot_campaign(campaign)
+    link = (await db.execute(text("""
+        SELECT l.campaign_id, l.campaign_assignment_id, a.vendor_id, c.campaign_code
+        FROM inspection_campaign_link l
+        JOIN inspection_assignment a ON a.id=l.inspection_assignment_id
+        JOIN campaigns c ON c.campaign_id=l.campaign_id AND c.tenant_id=l.tenant_id
+          AND c.client_id=l.owner_client_id
+        WHERE l.visit_id=:visit AND l.campaign_id=:campaign AND l.tenant_id=:tenant
+          AND l.owner_client_id=:owner
+    """), scope(owner) | {"visit": wire_uuid(visit_id), "campaign": campaign})).mappings().one_or_none()
+    if link is None or (pilot and link["vendor_id"] != pilot.vendor_id):
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+    report = await review_submission(visit_id, owner, db)
+    if len(report["documents"]) != 1:
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+    return report | {"campaign_id": str(link["campaign_id"]), "campaign_code": link["campaign_code"],
+                     "campaign_assignment_id": str(link["campaign_assignment_id"]), "vendor_id": link["vendor_id"]}
+
+
+@router.get("/campaigns/{campaign_id}/inspections/{visit_id}/report")
+async def campaign_inspection_report(campaign_id: str, visit_id: str, owner: Owner, db: Database):
+    return await linked_owner_report(campaign_id, visit_id, owner, db)
+
+
+@router.get("/campaigns/{campaign_id}/inspections/{visit_id}/evidence/{evidence_id}")
+async def campaign_inspection_photo(campaign_id: str, visit_id: str, evidence_id: str,
+                                    owner: Owner, db: Database):
+    report = await linked_owner_report(campaign_id, visit_id, owner, db)
+    evidence = str(wire_uuid(evidence_id))
+    binding = next((item for item in report["documents"][0]["evidence"]
+                    if str(item.get("evidence_id")) == evidence), None)
+    if binding is None:
+        raise WireError(404, "INSPECTION_EVIDENCE_NOT_FOUND")
+    receipt = (await db.execute(text("""
+        SELECT c.storage_backend_id,c.storage_reference,r.byte_length,r.digest
+        FROM inspection_capture_receipt c
+        JOIN inspection_upload_reservation r ON r.id=c.reservation_id
+        JOIN evidence e ON e.evidence_id=c.evidence_id
+        WHERE c.evidence_id=:evidence AND c.id=:receipt AND r.visit_id=:visit
+          AND e.tenant_id=:tenant AND e.vendor_id=:vendor
+    """), scope(owner) | {"evidence": wire_uuid(evidence), "visit": wire_uuid(visit_id),
+                          "receipt": wire_uuid(binding["receipt_id"]), "vendor": report["vendor_id"]})).mappings().one_or_none()
+    if receipt is None or not receipt["storage_reference"] or receipt["storage_backend_id"] == "legacy":
+        raise WireError(404, "INSPECTION_EVIDENCE_NOT_FOUND")
+    await db.commit()
+    content = await get_inspection_original_storage().read_finalized(
+        receipt["storage_backend_id"], receipt["storage_reference"], length=receipt["byte_length"], digest=receipt["digest"])
+    await linked_owner_report(campaign_id, visit_id, owner, db)
+    media_type = "image/jpeg" if content.startswith(b"\xff\xd8\xff") else "application/octet-stream"
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

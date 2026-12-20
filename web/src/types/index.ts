@@ -1,5 +1,6 @@
 export interface User {
   client_id: string
+  tenant_id?: string
   email: string
   company_name: string
   subscription_tier: 'free' | 'pro' | 'enterprise'

@@ -20,6 +20,7 @@ from app.services.inspection_original_storage import get_inspection_original_sto
 from app.services.inspection_submission import canonical_json, digest_of, utc_timestamp
 
 from pipeline_authoring import client_profile_router, multi_authoring_router, router as authoring_router
+from pipeline_pilot import pilot_scope
 from pipeline_evidence import evaluate_submission
 from pipeline_transport import (
     IDENTIFIER, MAX_GENERATION, MAX_REQUEST_BYTES, PROFILE, WireError,
@@ -39,6 +40,9 @@ MULTI_PREFIX = "/api/v3/inspection-visits/{visit_id}"
 async def get_pipeline_vendor(request: Request, actor=Depends(get_current_vendor)):
     if str(actor.tenant_id) != str(request.state.tenant_id):
         raise WireError(403, "TENANT_SCOPE_MISMATCH")
+    pilot = pilot_scope()
+    if pilot and actor.vendor_id != pilot.vendor_id:
+        raise WireError(403, "INSPECTION_PILOT_UNAVAILABLE")
     return actor
 
 
@@ -86,6 +90,9 @@ async def authorized_visit(db, actor, visit_id, owner, assignment, generation):
         db, tenant_id=actor.tenant_id, vendor_id=actor.vendor_id, visit_id=ids[0],
         owner_client_id=ids[1], assignment_id=ids[2], generation=generation,
     )
+    pilot = pilot_scope()
+    if pilot and not await db.scalar(text("SELECT EXISTS (SELECT 1 FROM inspection_campaign_link WHERE visit_id=:visit AND campaign_id=:campaign)"), {"visit": visit.id, "campaign": pilot.campaign_id}):
+        raise WireError(404, "VISIT_NOT_FOUND")
     return visit
 
 
@@ -151,9 +158,16 @@ async def discover_v2_assignments(actor, db, limit, after_visit_id, *, campaign_
     except ValueError as error:
         raise WireError(422, "INVALID_REQUEST") from error
 
+    pilot = pilot_scope()
+    if pilot:
+        if campaign_id is not None and campaign_id != pilot.campaign_id:
+            return {"assignments": [], "next_after_visit_id": None}
+        campaign_id = pilot.campaign_id
+
     rows = (await db.execute(text("""
         SELECT v.id AS visit_id,v.owner_client_id,v.assignment_id,v.generation,v.revision,
-               v.expires_at,d.id AS document_instance_id,d.form_version_id
+               v.expires_at,d.id AS document_instance_id,d.form_version_id,
+               f.definition->>'gate2_title' AS title
         FROM inspection_visit v
         JOIN tenant_config tenant ON tenant.tenant_id=v.tenant_id AND tenant.is_active
         JOIN inspection_document_instance d ON d.visit_id=v.id

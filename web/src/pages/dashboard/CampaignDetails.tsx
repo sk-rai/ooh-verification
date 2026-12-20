@@ -8,8 +8,7 @@ import { useAuth } from '../../contexts/AuthContext'
 import api, { bulkOperations } from '../../services/api'
 import { BulkOperationResponse } from '../../types'
 
-const campaignInspectionsEnabled =
-  import.meta.env.DEV && import.meta.env.VITE_GATE2_CAMPAIGN_INSPECTIONS === 'true'
+const inspectionPilotConfigured = import.meta.env.VITE_GATE2_CAMPAIGN_INSPECTIONS === 'true'
 
 interface LocationProfile {
   profile_id: string
@@ -64,6 +63,19 @@ export default function CampaignDetails() {
   const [assigning, setAssigning] = useState(false)
   const [assignError, setAssignError] = useState('')
   const [assignSuccess, setAssignSuccess] = useState('')
+  const [inspectionContext, setInspectionContext] = useState<{ tenant_id: string; pilot_campaign_id: string | null }>()
+  const tenant = user?.tenant_id || (import.meta.env.DEV ? import.meta.env.VITE_GATE2_CAMPAIGN_TENANT_ID : '')
+  const campaignInspectionsEnabled = Boolean(inspectionContext && inspectionContext.tenant_id === tenant && (!inspectionContext.pilot_campaign_id || inspectionContext.pilot_campaign_id === id))
+
+  useEffect(() => {
+    setInspectionContext(undefined)
+    if (!inspectionPilotConfigured || !user?.client_id || !tenant) return
+    const controller = new AbortController()
+    api.get('/api/v2/inspection-owner-context', { headers: { 'X-Tenant-ID': tenant }, signal: controller.signal })
+      .then(({ data }) => { if (!controller.signal.aborted) setInspectionContext(data) })
+      .catch(() => { if (!controller.signal.aborted) setInspectionContext(undefined) })
+    return () => controller.abort()
+  }, [user?.client_id, tenant])
 
   const isPaidTier = user?.subscription_tier === 'pro' || user?.subscription_tier === 'enterprise'
 
@@ -388,11 +400,12 @@ export default function CampaignDetails() {
             </div>
 
             <div className="p-6">
-              {campaignInspectionsEnabled && activeTab === 'inspections' && user?.client_id && (
+              {campaignInspectionsEnabled && activeTab === 'inspections' && user?.client_id && inspectionContext && (
                 <CampaignInspectionsPanel
-                  key={`${user.client_id}:${campaign.campaign_id}`}
+                  key={`${user.client_id}:${inspectionContext.tenant_id}:${campaign.campaign_id}`}
                   campaignId={campaign.campaign_id}
                   ownerId={user.client_id}
+                  tenant={inspectionContext.tenant_id}
                 />
               )}
               {/* Overview Tab */}

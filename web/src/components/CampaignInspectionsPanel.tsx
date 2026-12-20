@@ -1,6 +1,8 @@
 import { isAxiosError } from 'axios'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import api from '../services/api'
+import OwnerInspectionForms from './OwnerInspectionForms'
+import CampaignInspectionReport from './CampaignInspectionReport'
 
 type InspectionStatus = 'open' | 'submitted' | 'revoked' | 'expired' | 'membership_lost'
 
@@ -9,6 +11,7 @@ interface CampaignInspection {
   vendor_id: string
   title: string | null
   status: InspectionStatus
+  submission_id: string | null
 }
 
 interface Membership {
@@ -43,8 +46,6 @@ const statusLabels: Record<InspectionStatus, string> = {
   membership_lost: 'Campaign membership removed',
 }
 
-const tenant = import.meta.env.VITE_GATE2_CAMPAIGN_TENANT_ID || ''
-const tenantHeaders = tenant ? { 'X-Tenant-ID': tenant } : undefined
 
 function readSaved(key: string): SavedIssuance | undefined {
   try {
@@ -60,10 +61,13 @@ function readSaved(key: string): SavedIssuance | undefined {
 export default function CampaignInspectionsPanel({
   campaignId,
   ownerId,
+  tenant,
 }: {
   campaignId: string
   ownerId: string
+  tenant: string
 }) {
+  const tenantHeaders = { 'X-Tenant-ID': tenant }
   const base = `/api/v2/campaigns/${encodeURIComponent(campaignId)}`
   const storageKey = `gate2-campaign-issuance:${tenant || 'default'}:${ownerId}:${campaignId}`
   const busy = useRef(false)
@@ -79,6 +83,7 @@ export default function CampaignInspectionsPanel({
   const [reload, setReload] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [reportVisit, setReportVisit] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -205,6 +210,7 @@ export default function CampaignInspectionsPanel({
         </div>
       )}
 
+      <OwnerInspectionForms tenant={tenant} onPublished={refresh} />
       {issueError && <p role="alert">{issueError}</p>}
       {issued && <p role="status">Inspection issued.</p>}
       {saved ? (
@@ -256,6 +262,12 @@ export default function CampaignInspectionsPanel({
               <p className="text-sm text-gray-600">
                 Vendor {row.vendor_id} · {statusLabels[row.status]}
               </p>
+              {row.status === 'submitted' && row.submission_id && (
+                <button type="button" className="text-blue-700 text-sm py-2" onClick={() => setReportVisit(current => current === row.visit_id ? null : row.visit_id)}>
+                  {reportVisit === row.visit_id ? 'Close report' : 'View completed inspection'}
+                </button>
+              )}
+              {reportVisit === row.visit_id && <CampaignInspectionReport key={row.visit_id} base={base} visitId={row.visit_id} tenant={tenant} />}
             </li>
           ))}
         </ul>

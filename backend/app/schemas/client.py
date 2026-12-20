@@ -24,6 +24,7 @@ class ClientProfileUpdate(BaseModel):
 class ClientResponse(BaseModel):
     """Schema for client information response."""
     client_id: str
+    tenant_id: UUID
     email: str
     company_name: str
     phone_number: str

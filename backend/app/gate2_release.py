@@ -6,10 +6,15 @@ from fastapi.routing import APIRoute
 
 from pipeline_api import app as pipeline_app, request_error, service_error, wire_error
 from pipeline_transport import WireError
+from pipeline_pilot import pilot_scope
 
 
 ROUTES = frozenset({
     ("GET", "/api/v2/inspection-visits"),
+    ("GET", "/api/v2/inspection-owner-context"),
+    ("GET", "/api/v2/inspection-demo-templates"),
+    ("GET", "/api/v2/campaigns/{campaign_id}/inspections/{visit_id}/report"),
+    ("GET", "/api/v2/campaigns/{campaign_id}/inspections/{visit_id}/evidence/{evidence_id}"),
     ("GET", "/api/v2/campaigns/{campaign_id}/inspection-visits"),
     ("GET", "/api/v2/inspection-visits/{visit_id}/package"),
     ("POST", "/api/v2/inspection-visits/{visit_id}/capture-reservations"),
@@ -29,6 +34,7 @@ ROUTES = frozenset({
 
 
 def install_gate2(app):
+    pilot_scope()
     router = APIRouter()
     seen = set()
     for route in pipeline_app.routes:
