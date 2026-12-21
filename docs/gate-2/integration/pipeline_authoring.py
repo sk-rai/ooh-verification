@@ -1223,3 +1223,47 @@ async def campaign_inspection_photo(campaign_id: str, visit_id: str, evidence_id
     await linked_owner_report(campaign_id, visit_id, owner, db)
     media_type = "image/jpeg" if content.startswith(b"\xff\xd8\xff") else "application/octet-stream"
     return Response(content, media_type=media_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/report/pdf",
+    response_class=Response,
+)
+async def campaign_inspection_pdf(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+):
+    report = await linked_owner_report(campaign_id, visit_id, owner, db)
+
+    if sum(len(doc["evidence"]) for doc in report["documents"]) > 32:
+        raise WireError(413, "INSPECTION_REPORT_EVIDENCE_LIMIT")
+
+    from pipeline_report_pdf import render_inspection_pdf
+
+    selected_report = report | {
+        "selected_submission": report,
+        "source_submission_id": report["submission_id"],
+        "effective_submission_id": report["submission_id"],
+        "correction_attempts": [],
+    }
+
+    content = await render_inspection_pdf(
+        selected_report,
+        owner,
+        db,
+        get_inspection_original_storage(),
+        report["vendor_id"],
+    )
+
+    await linked_owner_report(campaign_id, visit_id, owner, db)
+
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="inspection-{report["submission_id"]}.pdf"'
+            ),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

@@ -1,5 +1,7 @@
 """Mount the reviewed Gate 2 v2 routes on the standard API."""
 
+import os
+
 from fastapi import APIRouter, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
@@ -33,28 +35,36 @@ ROUTES = frozenset({
 })
 
 
+PDF_ROUTE = (
+    "GET", "/api/v2/campaigns/{campaign_id}/inspections/{visit_id}/report/pdf"
+)
+
+
 def install_gate2(app):
     pilot_scope()
+    active_routes = ROUTES
+    if os.getenv("GATE3_PDF_EXPORT_ENABLED", "false").lower() == "true":
+        active_routes = ROUTES | {PDF_ROUTE}
     router = APIRouter()
     seen = set()
     for route in pipeline_app.routes:
         if not isinstance(route, APIRoute):
             continue
         keys = {(method, route.path) for method in route.methods}
-        if not keys & ROUTES:
+        if not keys & active_routes:
             continue
-        if not keys <= ROUTES or keys & seen:
+        if not keys <= active_routes or keys & seen:
             raise RuntimeError(f"Unexpected Gate 2 route registration: {keys}")
         seen.update(keys)
         router.routes.append(route)
 
-    if seen != ROUTES:
-        raise RuntimeError(f"Missing Gate 2 routes: {ROUTES - seen}")
+    if seen != active_routes:
+        raise RuntimeError(f"Missing Gate 2 routes: {active_routes - seen}")
     app.include_router(router)
 
     def is_gate2(request):
         route = request.scope.get("route")
-        return isinstance(route, APIRoute) and (request.method, route.path) in ROUTES
+        return isinstance(route, APIRoute) and (request.method, route.path) in active_routes
 
     def scoped_handler(original, gate2_handler):
         async def handler(request, exc):
