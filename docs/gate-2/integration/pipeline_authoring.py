@@ -1574,3 +1574,109 @@ async def linked_effective_report(
         "campaign_assignment_id": original["campaign_assignment_id"],
         "vendor_id": original["vendor_id"],
     }
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/evidence/{evidence_id}"
+)
+async def campaign_multi_document_photo(
+    campaign_id: str, visit_id: str, evidence_id: str,
+    owner: Owner, db: Database,
+):
+    report = await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+    evidence = str(wire_uuid(evidence_id))
+
+    matches = [
+        (document, binding)
+        for document in report["documents"]
+        for binding in document["evidence"]
+        if str(binding["evidence_id"]) == evidence
+    ]
+
+    if len(matches) != 1:
+        raise WireError(404, "INSPECTION_EVIDENCE_NOT_FOUND")
+
+    document, binding = matches[0]
+
+    from pipeline_report_pdf import sealed_photo
+
+    content, _ = await sealed_photo(
+        db, get_inspection_original_storage(),
+        owner, report, document, binding,
+    )
+
+    await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+    if content.startswith(bytes.fromhex("ffd8ff")):
+        media_type = "image/jpeg"
+    elif content.startswith(bytes.fromhex("89504e470d0a1a0a")):
+        media_type = "image/png"
+    elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        media_type = "image/webp"
+    else:
+        media_type = "application/octet-stream"
+
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/effective-report/pdf",
+    response_class=Response,
+)
+async def linked_effective_report_pdf(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+    submission_id: str | None = None,
+):
+    report = await linked_effective_report(
+        campaign_id, visit_id, owner, db, submission_id,
+    )
+
+    selected = report["selected_submission"]
+
+    if sum(len(doc["evidence"]) for doc in selected["documents"]) > 32:
+        raise WireError(413, "INSPECTION_REPORT_EVIDENCE_LIMIT")
+
+    from pipeline_report_pdf import render_inspection_pdf
+
+    content = await render_inspection_pdf(
+        report, owner, db,
+        get_inspection_original_storage(),
+        report["vendor_id"],
+    )
+
+    confirmed = await linked_effective_report(
+        campaign_id, visit_id, owner, db,
+        selected["submission_id"],
+    )
+
+    if confirmed["selected_submission"]["manifest_digest"] != selected["manifest_digest"]:
+        raise WireError(409, "INSPECTION_REPORT_CHANGED")
+
+    if submission_id is None and (
+        confirmed["effective_submission_id"] != report["effective_submission_id"]
+    ):
+        raise WireError(409, "INSPECTION_REPORT_CHANGED")
+
+    filename = f'inspection-{selected["submission_id"]}.pdf'
+
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

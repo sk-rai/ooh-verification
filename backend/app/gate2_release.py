@@ -57,7 +57,13 @@ V3_ISSUANCE_ROUTE = (
 V3_HISTORY_ROUTES = frozenset({
     ("GET", "/api/v3/campaigns/{campaign_id}/inspections"),
     ("GET", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/report"),
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/evidence/{evidence_id}"),
 })
+
+V3_PDF_ROUTE = (
+    "GET",
+    "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/effective-report/pdf",
+)
 
 
 CORRECTION_ISSUANCE_ROUTE = (
@@ -116,6 +122,8 @@ def install_gate2(app):
         active_routes = (
             active_routes | V3_HISTORY_ROUTES | CORRECTION_REVIEW_ROUTES
         )
+        if os.getenv("GATE3_PDF_EXPORT_ENABLED", "false").lower() == "true":
+            active_routes = active_routes | {V3_PDF_ROUTE}
 
     router = APIRouter()
     seen = set()
