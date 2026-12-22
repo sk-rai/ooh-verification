@@ -72,6 +72,7 @@ async def load_report_rows(db, client, start_date=None, end_date=None, campaign_
             "has_location": row.gps_latitude is not None and row.gps_longitude is not None,
             "captured_at": (row[0].capture_timestamp or row[0].created_at).isoformat() if (row[0].capture_timestamp or row[0].created_at) else None,
             "received_at": row[0].created_at.isoformat() if row[0].created_at else None,
+            "timestamp_source": "capture" if row[0].capture_timestamp else "received",
             "rejection_reasons": row[0].verification_flags or [],
         }
         for row in rows
@@ -124,6 +125,7 @@ async def load_report_rows(db, client, start_date=None, end_date=None, campaign_
             "has_location": row[0].latitude is not None and row[0].longitude is not None,
             "captured_at": (row[0].capture_timestamp or row[0].created_at).isoformat() if (row[0].capture_timestamp or row[0].created_at) else None,
             "received_at": row[0].created_at.isoformat() if row[0].created_at else None,
+            "timestamp_source": "capture" if row[0].capture_timestamp else "received",
             "rejection_reasons": row[0].verification_flags or [],
         }
         for row in evidence_rows

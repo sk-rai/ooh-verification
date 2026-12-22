@@ -89,6 +89,10 @@ app.include_router(app_config.router)
 app.include_router(evidence.router)
 app.include_router(inspection_capture.router)
 app.include_router(site_visits.router)
+from app.api import attendance_reports
+app.include_router(attendance_reports.router)
+from app.api import vendor_activity
+app.include_router(vendor_activity.router)
 app.include_router(tracks.router)
 app.include_router(verify_api.router)
 app.include_router(report_email.router)

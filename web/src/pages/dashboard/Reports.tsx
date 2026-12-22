@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import Navigation from '../../components/Navigation'
 import api from '../../services/api'
 import Plot from 'react-plotly.js'
+import AttendanceReport from '../../components/AttendanceReport'
 import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, reportTimeZone, dayInZone, type ReportSelection } from '../../components/ReportFilterControls'
 
 interface ReportStats {
@@ -133,7 +134,7 @@ export default function Reports() {
   const [vendorStats, setVendorStats] = useState<VendorStats[]>([])
   const [timeSeriesData, setTimeSeriesData] = useState<TimeSeriesData[]>([])
   const [tableData, setTableData] = useState<PhotoRow[]>([])
-  const [activeTab, setActiveTab] = useState<'charts' | 'table' | 'site_visits'>('charts')
+  const [activeTab, setActiveTab] = useState<'charts' | 'table' | 'site_visits' | 'attendance'>('charts')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [dateRange, setDateRange] = useState<ReportSelection>(() => defaultSelection())
@@ -280,19 +281,19 @@ export default function Reports() {
 
           <div className="bg-white shadow rounded-lg p-6 mb-6 space-y-4">
             <VendorDateFilters value={dateRange} onChange={setDateRange} />
-            <ReportDownloadButtons basePath={activeTab === 'site_visits' ? '/api/reports/site-visits/export' : '/api/reports/export'}
+            {activeTab !== 'attendance' && <ReportDownloadButtons basePath={activeTab === 'site_visits' ? '/api/reports/site-visits/export' : '/api/reports/export'}
               filename={(activeTab === 'site_visits' ? 'site-visits' : 'trustcapture-report') + '-' + (dateRange.vendorId || 'all') + '-' + dateRange.start + '-' + dateRange.end}
-              params={reportParams(dateRange)} disabled={loading || !!error || !validSelection(dateRange)} />
+              params={reportParams(dateRange)} disabled={loading || !!error || !validSelection(dateRange)} />}
           </div>
 
-          {loading ? (
+          {loading && activeTab !== "attendance" && activeTab !== "site_visits" ? (
             <div className="bg-white shadow rounded-lg p-6">
               <p className="text-gray-500 text-center py-8">Loading analytics...</p>
             </div>
           ) : (
             <>
               {/* Summary Stats */}
-              {stats && (
+              {stats && (activeTab === "charts" || activeTab === "table") && (
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
                   <div className="bg-white overflow-hidden shadow rounded-lg">
                     <div className="p-5">
@@ -341,9 +342,13 @@ export default function Reports() {
                 >
                   📋 Site Visits
                 </button>
+                <button onClick={() => setActiveTab('attendance')}
+                  className={'px-4 py-2 rounded-md font-medium ' + (activeTab === 'attendance' ? 'bg-blue-600 text-white' : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50')}>
+                  Attendance & Field Activity
+                </button>
               </div>
 
-              {activeTab === 'table' ? (
+              {activeTab === 'attendance' ? <AttendanceReport selection={dateRange} /> : activeTab === 'table' ? (
                 <div className="bg-white shadow rounded-lg overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="min-w-full divide-y divide-gray-200">

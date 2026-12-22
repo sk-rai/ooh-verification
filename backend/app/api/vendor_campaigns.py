@@ -2,6 +2,7 @@
 Provides endpoints for vendors to view their assigned campaigns."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -9,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.core.deps import get_current_active_vendor
 from app.models import Vendor, Campaign
+from app.models.campaign import CampaignStatus
 from app.models.campaign_vendor_assignment import CampaignVendorAssignment
 
 router = APIRouter(prefix="/api/vendors/me", tags=["vendor-campaigns"])
@@ -17,18 +19,25 @@ router = APIRouter(prefix="/api/vendors/me", tags=["vendor-campaigns"])
 @router.get("/campaigns")
 async def get_my_campaigns(
     vendor: Vendor = Depends(get_current_active_vendor),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    active_only: bool = True,
 ):
-    """Get all campaigns assigned to the current vendor.
+    """Get current selectable campaigns, or assigned history with active_only=false.
     
     Returns campaigns with assignment details.
     Requires vendor JWT token.
     """
     # Get assignments with campaign data
+    query = (select(CampaignVendorAssignment)
+        .join(Campaign, Campaign.campaign_id == CampaignVendorAssignment.campaign_id)
+        .where(CampaignVendorAssignment.vendor_id == vendor.vendor_id,
+               Campaign.tenant_id == vendor.tenant_id))
+    if active_only:
+        now = datetime.now(timezone.utc)
+        query = query.where(Campaign.status == CampaignStatus.ACTIVE,
+                            Campaign.start_date <= now, Campaign.end_date > now)
     result = await db.execute(
-        select(CampaignVendorAssignment)
-        .where(CampaignVendorAssignment.vendor_id == vendor.vendor_id)
-        .options(
+        query.options(
             selectinload(CampaignVendorAssignment.campaign)
             .selectinload(Campaign.location_profile)
         )

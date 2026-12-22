@@ -7,13 +7,13 @@ Endpoints:
 - GET /api/tracks/summary?start_date=&end_date= — Attendance summary
 """
 import math
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional, List
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, func, cast, Date
+from sqlalchemy import select, and_, func, cast, Date, text
 from uuid import UUID
 
 from app.core.database import get_db
@@ -170,7 +170,7 @@ async def sync_track(
     Sync GPS track points from Android.
 
     Android sends batch of GPS points periodically.
-    Points are appended to today's track record (upsert).
+    Points are grouped by their original UTC collection date.
     """
     # Tenant must come from the authenticated vendor — never from an untrusted header.
     tenant_id = str(vendor.tenant_id)
@@ -184,67 +184,83 @@ async def sync_track(
     if not data.points:
         return {"status": "no_points", "points_received": 0}
 
-    today = date.today()
-
-    # Serialize syncs for this vendor, including creation of the first daily row.
-    await db.execute(
-        select(Vendor.vendor_id).where(
-            Vendor.vendor_id == vendor.vendor_id,
-            Vendor.tenant_id == tenant_id,
-        ).with_for_update()
-    )
-    result = await db.execute(
-        select(VendorTrack).where(
-            VendorTrack.vendor_id == vendor.vendor_id,
-            VendorTrack.tenant_id == tenant_id,
-            VendorTrack.track_date == today,
-        )
-    )
-    track = result.scalar_one_or_none()
-
-    # Assign a new list: in-place mutation of a plain JSONB value is not tracked
-    # by SQLAlchemy. Keep previously stored samples and ignore timestamp retries.
-    points = list(track.points or []) if track else []
-    seen_timestamps = {p.get("timestamp_ms") for p in points if p.get("timestamp_ms") is not None}
+    today = datetime.now(timezone.utc).date()
+    by_day = {}
+    incoming = set()
     for point in data.points:
-        timestamp = point.get("timestamp_ms")
-        if timestamp is not None and timestamp in seen_timestamps:
+        try:
+            stamp = point["timestamp_ms"]
+            if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
+                raise ValueError("Invalid timestamp")
+            day = datetime.fromtimestamp(stamp / 1000, timezone.utc).date()
+            lat, lon = point["lat"], point["lon"]
+            if (isinstance(lat, bool) or isinstance(lon, bool) or
+                    not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or
+                    not math.isfinite(lat) or not math.isfinite(lon) or
+                    not -90 <= lat <= 90 or not -180 <= lon <= 180):
+                raise ValueError("Invalid coordinates")
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            raise HTTPException(422, "Each GPS point needs valid coordinates and a positive integer timestamp_ms")
+        if stamp not in incoming:
+            by_day.setdefault(day, []).append(point)
+            incoming.add(stamp)
+
+    # Serialize batches for this vendor, including first-day row creation.
+    await db.execute(select(Vendor.vendor_id).where(
+        Vendor.vendor_id == vendor.vendor_id, Vendor.tenant_id == tenant_id,
+    ).with_for_update())
+
+    # Historical offline batches may have been stored under their upload date.
+    # Preserve existing rows and detect retries across those old dates as well.
+    matches = (await db.execute(text("""
+        SELECT DISTINCT t.track_date, sample->>'timestamp_ms' AS stamp
+        FROM vendor_tracks t
+        CROSS JOIN LATERAL jsonb_array_elements(t.points) AS sample
+        WHERE t.tenant_id = CAST(:tenant AS uuid) AND t.vendor_id = :vendor
+          AND sample->>'timestamp_ms' = ANY(CAST(:timestamps AS text[]))
+    """), {"tenant": tenant_id, "vendor": vendor.vendor_id,
+            "timestamps": [str(stamp) for stamp in incoming]})).all()
+    seen = {int(row.stamp) for row in matches}
+    relevant_days = set(by_day) | {row.track_date for row in matches} | {today}
+    tracks = {track.track_date: track for track in (await db.execute(
+        select(VendorTrack).where(VendorTrack.vendor_id == vendor.vendor_id,
+                                  VendorTrack.tenant_id == tenant_id,
+                                  VendorTrack.track_date.in_(relevant_days))
+    )).scalars()}
+    affected = {row.track_date for row in matches}
+    for day, samples in by_day.items():
+        new_points = [point for point in samples if point["timestamp_ms"] not in seen]
+        if not new_points:
             continue
-        points.append(point)
-        if timestamp is not None:
-            seen_timestamps.add(timestamp)
+        track = tracks.get(day)
+        if track is None:
+            track = VendorTrack(tenant_id=tenant_id, vendor_id=vendor.vendor_id,
+                                track_date=day, points=[], point_count=0, status="active")
+            db.add(track)
+            tracks[day] = track
+        track.points = list(track.points or []) + new_points
+        track.point_count = len(track.points)
+        stats = compute_track_stats(track.points)
+        track.total_distance_meters = stats["distance"]
+        track.start_time = stats["start_time"]
+        track.end_time = stats["end_time"]
+        track.duration_seconds = stats["duration"]
+        affected.add(day)
 
-    if track:
-        track.points = points
-        track.point_count = len(points)
-    else:
-        track = VendorTrack(
-            tenant_id=tenant_id,
-            vendor_id=vendor.vendor_id,
-            track_date=today,
-            points=points,
-            point_count=len(points),
-            status="active",
-        )
-        db.add(track)
-
-    # Recompute stats
-    stats = compute_track_stats(track.points)
-    track.total_distance_meters = stats["distance"]
-    track.start_time = stats["start_time"]
-    track.end_time = stats["end_time"]
-    track.duration_seconds = stats["duration"]
-
-    await db.commit()
-    await db.refresh(track)
-
-    return {
+    await db.flush()
+    primary = tracks[today] if today in affected else tracks[max(affected)]
+    # Retain the original response fields for released Android clients.
+    response = {
         "status": "synced",
-        "track_id": str(track.track_id),
+        "track_id": str(primary.track_id),
         "points_received": len(data.points),
-        "total_points_today": track.point_count,
-        "distance_km": round((track.total_distance_meters or 0) / 1000, 2),
+        "total_points_today": tracks[today].point_count if today in tracks else 0,
+        "distance_km": round((primary.total_distance_meters or 0) / 1000, 2),
+        "tracks": [{"date": day.isoformat(), "track_id": str(tracks[day].track_id),
+                    "point_count": tracks[day].point_count} for day in sorted(affected)],
     }
+    await db.commit()
+    return response
 
 
 @router.get("/vendor/{vendor_id}")
@@ -439,7 +455,7 @@ async def get_my_track(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format")
     else:
-        query_date = date.today()
+        query_date = datetime.now(timezone.utc).date()
 
     result = await db.execute(
         select(VendorTrack).where(
