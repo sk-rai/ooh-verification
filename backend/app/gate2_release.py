@@ -60,6 +60,18 @@ V3_HISTORY_ROUTES = frozenset({
 })
 
 
+CORRECTION_ISSUANCE_ROUTE = (
+    "POST",
+    "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/corrections",
+)
+
+CORRECTION_REVIEW_ROUTES = frozenset({
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/corrections"),
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/effective-report"),
+    ("POST", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/corrections/{follow_up_visit_id}/decision"),
+})
+
+
 def install_gate2(app):
     pilot_scope()
     active_routes = ROUTES
@@ -81,13 +93,29 @@ def install_gate2(app):
     if issuance and not execution:
         raise RuntimeError("V3 issuance requires V3 execution")
 
+    correction_issuance = os.getenv(
+        "GATE3_CORRECTION_ISSUANCE_ENABLED", "false"
+    ).lower() == "true"
+
+    correction_review = os.getenv(
+        "GATE3_CORRECTION_REVIEW_ENABLED", "false"
+    ).lower() == "true"
+
+    if correction_issuance and not execution:
+        raise RuntimeError("Correction issuance requires V3 execution")
+
+    if correction_review and not (execution or history):
+        raise RuntimeError("Correction review requires V3 history")
+
     if execution:
         active_routes = active_routes | V3_EXECUTION_ROUTES | {
-            V3_ISSUANCE_ROUTE
+            V3_ISSUANCE_ROUTE, CORRECTION_ISSUANCE_ROUTE
         }
 
     if execution or history:
-        active_routes = active_routes | V3_HISTORY_ROUTES
+        active_routes = (
+            active_routes | V3_HISTORY_ROUTES | CORRECTION_REVIEW_ROUTES
+        )
 
     router = APIRouter()
     seen = set()

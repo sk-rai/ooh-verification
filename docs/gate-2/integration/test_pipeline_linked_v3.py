@@ -30,7 +30,7 @@ def identity(subject, kind, tenant=TENANT):
         "X-Tenant-ID": tenant
     }
 
-async def main():
+async def main(correction_check=None):
     async with engine.connect() as db:
         name, revision = (
             await db.execute(text("""
@@ -40,26 +40,39 @@ async def main():
         ).one()
 
     assert name.startswith("tc_gate3_linked_v3_")
-    assert revision == "034_evidence_upload_attempt"
+    assert revision == (
+        "035_correction_campaign_scope"
+        if correction_check else "034_evidence_upload_attempt"
+    )
 
-    # Mirror normal vendor enrollment in the disposable fixture.
+    # The restricted-role rehearsal pre-provisions this association.
     async with engine.begin() as db:
-        await db.execute(text("""
-            INSERT INTO vendor_client_associations (
-                association_id, vendor_id, client_id,
-                tenant_id, status, enrolled_at
+        active = await db.scalar(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM vendor_client_associations
+                WHERE vendor_id=:vendor
+                  AND client_id=CAST(:owner AS uuid)
+                  AND status='active'
             )
-            VALUES (
-                gen_random_uuid(), :vendor, CAST(:owner AS uuid),
-                CAST(:tenant AS uuid), 'active', now()
-            )
-            ON CONFLICT (vendor_id, client_id)
-            DO UPDATE SET status = 'active', deactivated_at = NULL
-        """), {
-            "vendor": VENDOR,
-            "owner": OWNER,
-            "tenant": TENANT
-        })
+        """), {"vendor": VENDOR, "owner": OWNER})
+
+        if not active:
+            await db.execute(text("""
+                INSERT INTO vendor_client_associations (
+                    association_id, vendor_id, client_id,
+                    tenant_id, status, enrolled_at
+                )
+                VALUES (
+                    gen_random_uuid(), :vendor, CAST(:owner AS uuid),
+                    CAST(:tenant AS uuid), 'active', now()
+                )
+                ON CONFLICT (vendor_id, client_id)
+                DO UPDATE SET status='active', deactivated_at=NULL
+            """), {
+                "vendor": VENDOR,
+                "owner": OWNER,
+                "tenant": TENANT,
+            })
 
     print("PASS synthetic vendor-client association prepared")
 
@@ -82,7 +95,8 @@ async def main():
             response = await c.request(
                 method, path, headers=headers, **kwargs
             )
-            assert response.status_code == expected, (
+            allowed = expected if isinstance(expected, tuple) else (expected,)
+            assert response.status_code in allowed, (
                 method, path, response.status_code,
                 response.text[:400]
             )
@@ -333,6 +347,18 @@ async def main():
 
         print("PASS one atomic seal with two revisions and exact replay")
 
+        after_removal = None
+
+        if correction_check:
+            after_removal = await correction_check(
+                call=call, owner=owner, vendor=vendor,
+                other_owner=other_owner, base=base,
+                visit=visit, sealed=sealed, pins=pins,
+                membership=membership, body=body,
+                params=params, answers=answers,
+            )
+
+
         # Create a second open linked visit for membership loss tests.
 
         second = await call(
@@ -412,7 +438,12 @@ async def main():
         print("PASS removal and re-add cannot revive old linked v3 visits")
         print("PASS historical seal preserved after membership loss")
 
+        if after_removal:
+            await after_removal()
+
+
     await engine.dispose()
     print("PASS LINKED V3 BACKEND REGRESSION")
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
