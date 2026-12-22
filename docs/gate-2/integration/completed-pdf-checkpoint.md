@@ -43,3 +43,16 @@ Deploy the candidate to the separate staging API and frontend,
 verify the hosted browser workflow, then review production promotion.
 
 Production deployment is frozen for the prospective customer demonstration.
+
+## Hosted staging acceptance — December 22, 2026
+
+- Staging deployment succeeded at e070f18.
+- Authenticated existing sealed report returned HTTP 200.
+- Completed PDF download returned HTTP 200.
+- Both observation measurements and severity matched the original seal.
+- The sole inspection photograph was embedded correctly.
+- Submission ID and manifest digest matched the accepted record.
+- Final word-wrapping refinement passed local sealed-record retrieval
+  and all three persistent PDF regression tests.
+
+Production PDF activation remains pending.

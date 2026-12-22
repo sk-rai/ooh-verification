@@ -127,7 +127,7 @@ async def render_inspection_pdf(report, owner, db, storage, vendor_id):
         pdf.set_font("Report", "B" if bold else "", size)
         pdf.set_text_color(22, 38, 55)
         pdf.multi_cell(0, 5.5 if size < 15 else 9, str(value), new_x="LMARGIN", new_y="NEXT",
-                       wrapmode="CHAR")
+                       wrapmode="WORD")
 
     is_effective = selected["submission_id"] == report["effective_submission_id"]
     line("Inspection service report", size=20, bold=True)
