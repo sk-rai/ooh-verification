@@ -1,6 +1,7 @@
 """Owner-scoped form authoring for the disposable Gate 2 pipeline lab."""
 
 from datetime import timedelta
+import os
 import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -73,6 +74,12 @@ class MultiDocumentAssignment(WireModel):
     form_version_ids: list[str] = Field(min_length=2, max_length=2)
     vendor_id: str
     expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+
+class CampaignMultiDocumentAssignment(MultiDocumentAssignment):
+    campaign_assignment_id: str
+
+    _membership_uuid = field_validator("campaign_assignment_id")(uuid_text)
 
 
 class CorrectionRequest(WireModel):
@@ -409,8 +416,30 @@ async def list_campaign_inspections(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     after_visit_id: str | None = None,
 ):
-    """List eligible memberships and linked visit status for the campaign owner."""
+    return await campaign_inspection_listing(
+        campaign_id, owner, db, limit, after_visit_id,
+        multi_document=False,
+    )
+
+
+@multi_authoring_router.get("/campaigns/{campaign_id}/inspections")
+async def list_campaign_multi_document_inspections(
+    campaign_id: str, owner: Owner, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    return await campaign_inspection_listing(
+        campaign_id, owner, db, limit, after_visit_id,
+        multi_document=True,
+    )
+
+
+async def campaign_inspection_listing(
+    campaign_id, owner, db, limit, after_visit_id, *,
+    multi_document,
+):
     params = scope(owner) | {
+        "multi_document": multi_document,
         "campaign": wire_uuid(campaign_id),
         "cursor": wire_uuid(after_visit_id) if after_visit_id is not None else None,
         "limit": limit + 1,
@@ -449,9 +478,25 @@ async def list_campaign_inspections(
                (m.assignment_id IS NOT NULL AND v.assignment_id = l.inspection_assignment_id
                 AND v.generation = l.generation) AS membership_current,
                d.form_version_id, f.definition->>'gate2_title' AS title,
-               s.id AS submission_id
+               s.id AS submission_id,
+               (
+                   SELECT jsonb_agg(
+                       jsonb_build_object(
+                           'ordinal', x.ordinal,
+                           'form_version_id', x.form_version_id,
+                           'title', xf.definition->>'gate2_title'
+                       )
+                       ORDER BY x.ordinal
+                   )
+                   FROM inspection_document_instance x
+                   JOIN inspection_form_version xf
+                     ON xf.id = x.form_version_id
+                   WHERE x.visit_id = l.visit_id
+               ) AS document_versions
         FROM public.inspection_campaign_link l
         JOIN public.inspection_visit v ON v.id = l.visit_id
+        JOIN public.inspection_workflow_version w
+          ON w.id = v.workflow_version_id
         JOIN public.inspection_assignment a ON a.id = l.inspection_assignment_id
         JOIN public.inspection_document_instance d
           ON d.visit_id = l.visit_id AND d.ordinal = 1
@@ -462,6 +507,7 @@ async def list_campaign_inspections(
         LEFT JOIN public.inspection_visit_submission s ON s.visit_id = l.visit_id AND s.sealed
         WHERE l.campaign_id = :campaign AND l.tenant_id = :tenant
           AND l.owner_client_id = :owner
+          AND w.multi_document_submission = :multi_document
           AND (CAST(:pilot_vendor AS text) IS NULL OR a.vendor_id = :pilot_vendor)
           AND (CAST(:cursor AS uuid) IS NULL OR l.visit_id > CAST(:cursor AS uuid))
         ORDER BY l.visit_id
@@ -495,6 +541,15 @@ async def list_campaign_inspections(
             "submission_id": str(row["submission_id"]) if row["submission_id"] else None,
         })
 
+        if multi_document:
+            inspections[-1]["documents"] = row["document_versions"]
+
+    if multi_document:
+        issuance_open = issuance_open and (
+            os.getenv("GATE3_V3_ISSUANCE_ENABLED", "false").lower()
+            == "true"
+        )
+
     return {
         "campaign_id": str(params["campaign"]),
         "issuance_open": issuance_open,
@@ -525,6 +580,34 @@ async def assign_campaign_inspection(
     )
 
 
+@multi_authoring_router.post(
+    "/campaigns/{campaign_id}/inspection-assignments",
+    status_code=201,
+)
+async def assign_campaign_multi_document(
+    campaign_id: str, body: CampaignMultiDocumentAssignment,
+    owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    campaign = wire_uuid(campaign_id)
+    pilot = require_pilot_campaign(campaign)
+
+    if pilot and body.vendor_id != pilot.vendor_id:
+        raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
+
+    return await create_assignment(
+        body, body.form_version_ids, owner, db, idempotency_key,
+        campaign_id=campaign,
+        allow_new=(
+            os.getenv("GATE3_V3_ISSUANCE_ENABLED", "false").lower()
+            == "true"
+        ),
+    )
+
+
 async def lock_campaign_membership(db, params):
     campaign = (await db.execute(text("""
         SELECT status::text AS status, start_date, end_date
@@ -549,7 +632,8 @@ async def lock_campaign_membership(db, params):
 
 
 async def create_assignment(
-    body, form_version_ids, owner, db, idempotency_key, *, campaign_id=None,
+    body, form_version_ids, owner, db, idempotency_key, *,
+    campaign_id=None, allow_new=True,
 ):
     if not VENDOR_IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
@@ -560,10 +644,14 @@ async def create_assignment(
     if idempotency_key is not None:
         request = body.model_dump()
         if campaign_id is not None:
-            request = request | {
-                "campaign_id": str(campaign_id),
-                "form_version_id": str(versions[0]),
-            }
+            request = request | {"campaign_id": str(campaign_id)}
+
+            if len(versions) == 1:
+                request["form_version_id"] = str(versions[0])
+            else:
+                request["form_version_ids"] = [
+                    str(version) for version in versions
+                ]
         attempt = params | {
             "key": idempotency_key,
             "request": json.dumps(request, sort_keys=True, separators=(",", ":")),
@@ -571,6 +659,10 @@ async def create_assignment(
         replay = await recall_assignment(db, attempt)
         if replay is not None:
             return replay
+
+    if not allow_new:
+        raise WireError(503, "V3_ISSUANCE_DISABLED")
+
     documents = []
     for ordinal, version in enumerate(versions, 1):
         definition = await db.scalar(text("""
@@ -604,16 +696,7 @@ async def create_assignment(
         db, params, documents, body.expires_in_hours, deadline=deadline,
     )
     if campaign_params is not None:
-        await db.execute(text("""
-            INSERT INTO public.inspection_campaign_link (
-                visit_id, tenant_id, owner_client_id, inspection_assignment_id,
-                generation, campaign_id, campaign_assignment_id
-            ) VALUES (:visit, :tenant, :owner, :assignment, :generation, :campaign, :membership)
-        """), campaign_params | {
-            "visit": UUID(response["visit_id"]),
-            "assignment": UUID(response["assignment_id"]),
-            "generation": response["generation"],
-        })
+        await record_campaign_link(db, campaign_params, response)
     if attempt is not None:
         await db.execute(text("""
             INSERT INTO gate2_assignment_attempt
@@ -622,6 +705,22 @@ async def create_assignment(
         """), attempt | {"visit": UUID(response["visit_id"]), "response": json.dumps(response)})
     await db.commit()
     return response
+
+
+async def record_campaign_link(db, params, response):
+    await db.execute(text("""
+        INSERT INTO public.inspection_campaign_link (
+            visit_id, tenant_id, owner_client_id, inspection_assignment_id,
+            generation, campaign_id, campaign_assignment_id
+        ) VALUES (
+            :visit, :tenant, :owner, :assignment,
+            :generation, :campaign, :membership
+        )
+    """), params | {
+        "visit": UUID(response["visit_id"]),
+        "assignment": UUID(response["assignment_id"]),
+        "generation": response["generation"],
+    })
 
 
 async def provision_assignment(db, params, documents, expires_in_hours, *, deadline=None):
@@ -707,6 +806,11 @@ async def provision_assignment(db, params, documents, expires_in_hours, *, deadl
 async def load_correction_source(db, params):
     source = (await db.execute(text("""
         SELECT a.vendor_id, w.multi_document_submission,
+               l.campaign_id, l.campaign_assignment_id,
+               l.inspection_assignment_id AS linked_assignment_id,
+               l.generation AS linked_generation,
+               s.assignment_id AS source_assignment_id,
+               s.generation AS source_generation,
                EXISTS (
                    SELECT 1 FROM inspection_correction_link c
                    WHERE c.follow_up_visit_id = v.id
@@ -718,6 +822,9 @@ async def load_correction_source(db, params):
           ON a.id = s.assignment_id AND a.visit_id = v.id
           AND a.generation = s.generation AND a.tenant_id = v.tenant_id
         JOIN inspection_workflow_version w ON w.id = v.workflow_version_id
+        LEFT JOIN inspection_campaign_link l
+          ON l.visit_id = v.id AND l.tenant_id = v.tenant_id
+          AND l.owner_client_id = v.owner_client_id
         WHERE v.id = :source_visit AND v.tenant_id = :tenant
           AND v.owner_client_id = :owner AND v.package_sealed_at IS NOT NULL
     """), params)).mappings().one_or_none()
@@ -725,7 +832,24 @@ async def load_correction_source(db, params):
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
     if not source["multi_document_submission"] or source["is_follow_up"]:
         raise WireError(409, "UNSUPPORTED_CORRECTION_SOURCE")
+    if source["campaign_id"] is not None and (
+        source["linked_assignment_id"], source["linked_generation"]
+    ) != (
+        source["source_assignment_id"], source["source_generation"]
+    ):
+        raise WireError(409, "CORRECTION_SOURCE_LINK_STALE")
+
     return source
+
+
+def require_correction_campaign(source, campaign_id):
+    if source["campaign_id"] != campaign_id:
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    if campaign_id is not None:
+        pilot = require_pilot_campaign(campaign_id)
+        if pilot and source["vendor_id"] != pilot.vendor_id:
+            raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
 
 
 async def lock_correction_vendor(db, params):
@@ -781,6 +905,19 @@ async def read_correction_status(visit_id: str, owner: Owner, db: Database):
                    WHEN retirement.cause IS NOT NULL THEN retirement.cause
                    WHEN sealed.id IS NOT NULL THEN 'sealed_awaiting_decision'
                    WHEN follow_up.revoked_at IS NOT NULL THEN 'revoked'
+                   WHEN EXISTS (
+                       SELECT 1
+                       FROM inspection_campaign_link link
+                       WHERE link.visit_id = follow_up.id
+                         AND NOT EXISTS (
+                             SELECT 1
+                             FROM campaign_vendor_assignments membership
+                             WHERE membership.assignment_id =
+                                   link.campaign_assignment_id
+                               AND membership.campaign_id = link.campaign_id
+                               AND membership.vendor_id = follow_up.vendor_id
+                         )
+                   ) THEN 'membership_lost'
                    WHEN clock_timestamp() > follow_up.expires_at THEN 'expired'
                    ELSE 'pending'
                END AS status
@@ -911,6 +1048,39 @@ async def decide_correction(
         pattern=r"^[A-Za-z0-9_-]+$",
     )],
 ):
+    return await decide_correction_impl(
+        visit_id, follow_up_visit_id, body, owner, db, idempotency_key,
+    )
+
+
+@multi_authoring_router.post(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/corrections/"
+    "{follow_up_visit_id}/decision",
+    status_code=201,
+)
+async def decide_linked_correction(
+    campaign_id: str, visit_id: str, follow_up_visit_id: str,
+    body: CorrectionDecisionRequest, owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    return await decide_correction_impl(
+        visit_id, follow_up_visit_id, body, owner, db, idempotency_key,
+        campaign_id=wire_uuid(campaign_id),
+        allow_new=(
+            os.getenv(
+                "GATE3_CORRECTION_REVIEW_ENABLED", "false"
+            ).lower() == "true"
+        ),
+    )
+
+
+async def decide_correction_impl(
+    visit_id, follow_up_visit_id, body, owner, db, idempotency_key, *,
+    campaign_id=None, allow_new=True,
+):
     if (body.outcome == "rejected") != (body.reason is not None):
         raise WireError(422, "INVALID_REQUEST")
     params = scope(owner) | {
@@ -927,7 +1097,8 @@ async def decide_correction(
         SELECT client_id FROM clients
         WHERE client_id = :owner AND tenant_id = :tenant FOR UPDATE
     """), params)
-    await load_correction_source(db, params)
+    source = await load_correction_source(db, params)
+    require_correction_campaign(source, campaign_id)
 
     linked = await db.scalar(text("""
         SELECT 1 FROM inspection_correction_link
@@ -936,6 +1107,18 @@ async def decide_correction(
     """), params)
     if linked is None:
         raise WireError(404, "CORRECTION_ATTEMPT_NOT_FOUND")
+
+    if campaign_id is not None:
+        linked_membership = await db.scalar(text("""
+            SELECT campaign_assignment_id
+            FROM inspection_campaign_link
+            WHERE visit_id=:follow_up
+              AND campaign_id=:campaign
+              AND tenant_id=:tenant AND owner_client_id=:owner
+        """), params | {"campaign": campaign_id})
+
+        if linked_membership != source["campaign_assignment_id"]:
+            raise WireError(404, "CORRECTION_ATTEMPT_NOT_FOUND")
 
     stored = (await db.execute(text("""
         SELECT * FROM inspection_correction_decision
@@ -950,6 +1133,9 @@ async def decide_correction(
         ):
             raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
         return correction_decision_response(stored)
+
+    if not allow_new:
+        raise WireError(503, "CORRECTION_REVIEW_DISABLED")
 
     current = await db.scalar(text("""
         SELECT current_follow_up_visit_id FROM inspection_correction_slot
@@ -1047,6 +1233,38 @@ async def issue_correction(
         pattern=r"^[A-Za-z0-9_-]+$",
     )],
 ):
+    return await issue_correction_impl(
+        visit_id, body, owner, db, idempotency_key,
+    )
+
+
+@multi_authoring_router.post(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/corrections",
+    status_code=201,
+)
+async def issue_linked_correction(
+    campaign_id: str, visit_id: str, body: CorrectionRequest,
+    owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    return await issue_correction_impl(
+        visit_id, body, owner, db, idempotency_key,
+        campaign_id=wire_uuid(campaign_id),
+        allow_new=(
+            os.getenv(
+                "GATE3_CORRECTION_ISSUANCE_ENABLED", "false"
+            ).lower() == "true"
+        ),
+    )
+
+
+async def issue_correction_impl(
+    visit_id, body, owner, db, idempotency_key, *,
+    campaign_id=None, allow_new=True,
+):
     params = scope(owner) | {
         "source_visit": wire_uuid(visit_id),
         "source_submission": UUID(body.source_submission_id),
@@ -1060,6 +1278,7 @@ async def issue_correction(
         WHERE client_id = :owner AND tenant_id = :tenant FOR UPDATE
     """), params)
     source = await load_correction_source(db, params)
+    require_correction_campaign(source, campaign_id)
 
     stored = (await db.execute(text("""
         SELECT source_visit_id, source_submission_id, reason, issuance_response
@@ -1076,6 +1295,9 @@ async def issue_correction(
         ):
             raise WireError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH")
         return stored["issuance_response"]
+
+    if not allow_new:
+        raise WireError(503, "CORRECTION_ISSUANCE_DISABLED")
 
     current = await db.scalar(text("""
         SELECT current_follow_up_visit_id FROM inspection_correction_slot
@@ -1121,7 +1343,30 @@ async def issue_correction(
         dict(row) | {"document": uuid4(), "requirement": uuid4()}
         for row in issued
     ]
-    response = await provision_assignment(db, params, documents, 168)
+    campaign_params = None
+    deadline = None
+
+    if campaign_id is not None:
+        campaign_params = params | {
+            "campaign": source["campaign_id"],
+            "membership": source["campaign_assignment_id"],
+        }
+
+        deadline = await lock_campaign_membership(db, campaign_params)
+
+    response = await provision_assignment(
+        db, params, documents, 168, deadline=deadline,
+    )
+
+    if campaign_params is not None:
+        await record_campaign_link(db, campaign_params, response)
+        response = response | {
+            "campaign_id": str(source["campaign_id"]),
+            "campaign_assignment_id": str(
+                source["campaign_assignment_id"]
+            ),
+        }
+
     response = response | {
         "source_visit_id": visit_id,
         "source_submission_id": body.source_submission_id,
@@ -1171,7 +1416,9 @@ async def inspection_demo_templates(owner: Owner):
     return {"templates": templates}
 
 
-async def linked_owner_report(campaign_id, visit_id, owner, db):
+async def linked_owner_report(
+    campaign_id, visit_id, owner, db, *, document_count=1,
+):
     campaign = wire_uuid(campaign_id)
     pilot = require_pilot_campaign(campaign)
     link = (await db.execute(text("""
@@ -1186,7 +1433,7 @@ async def linked_owner_report(campaign_id, visit_id, owner, db):
     if link is None or (pilot and link["vendor_id"] != pilot.vendor_id):
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
     report = await review_submission(visit_id, owner, db)
-    if len(report["documents"]) != 1:
+    if len(report["documents"]) != document_count:
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
     return report | {"campaign_id": str(link["campaign_id"]), "campaign_code": link["campaign_code"],
                      "campaign_assignment_id": str(link["campaign_assignment_id"]), "vendor_id": link["vendor_id"]}
@@ -1223,3 +1470,213 @@ async def campaign_inspection_photo(campaign_id: str, visit_id: str, evidence_id
     await linked_owner_report(campaign_id, visit_id, owner, db)
     media_type = "image/jpeg" if content.startswith(b"\xff\xd8\xff") else "application/octet-stream"
     return Response(content, media_type=media_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/report/pdf",
+    response_class=Response,
+)
+async def campaign_inspection_pdf(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+):
+    report = await linked_owner_report(campaign_id, visit_id, owner, db)
+
+    if sum(len(doc["evidence"]) for doc in report["documents"]) > 32:
+        raise WireError(413, "INSPECTION_REPORT_EVIDENCE_LIMIT")
+
+    from pipeline_report_pdf import render_inspection_pdf
+
+    selected_report = report | {
+        "selected_submission": report,
+        "source_submission_id": report["submission_id"],
+        "effective_submission_id": report["submission_id"],
+        "correction_attempts": [],
+    }
+
+    content = await render_inspection_pdf(
+        selected_report,
+        owner,
+        db,
+        get_inspection_original_storage(),
+        report["vendor_id"],
+    )
+
+    await linked_owner_report(campaign_id, visit_id, owner, db)
+
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="inspection-{report["submission_id"]}.pdf"'
+            ),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/report"
+)
+async def campaign_multi_document_report(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+):
+    return await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/corrections"
+)
+async def read_linked_correction_status(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+):
+    await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+    return await read_correction_status(visit_id, owner, db)
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/effective-report"
+)
+async def linked_effective_report(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+    submission_id: str | None = None,
+):
+    original = await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+    report = await report_submission(
+        visit_id, owner, db, submission_id,
+    )
+
+    selected = await linked_owner_report(
+        campaign_id, report["selected_submission"]["visit_id"],
+        owner, db, document_count=2,
+    )
+
+    if (
+        selected["campaign_assignment_id"],
+        selected["vendor_id"],
+    ) != (
+        original["campaign_assignment_id"],
+        original["vendor_id"],
+    ):
+        raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
+
+    return report | {
+        "campaign_id": original["campaign_id"],
+        "campaign_code": original["campaign_code"],
+        "campaign_assignment_id": original["campaign_assignment_id"],
+        "vendor_id": original["vendor_id"],
+    }
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/evidence/{evidence_id}"
+)
+async def campaign_multi_document_photo(
+    campaign_id: str, visit_id: str, evidence_id: str,
+    owner: Owner, db: Database,
+):
+    report = await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+    evidence = str(wire_uuid(evidence_id))
+
+    matches = [
+        (document, binding)
+        for document in report["documents"]
+        for binding in document["evidence"]
+        if str(binding["evidence_id"]) == evidence
+    ]
+
+    if len(matches) != 1:
+        raise WireError(404, "INSPECTION_EVIDENCE_NOT_FOUND")
+
+    document, binding = matches[0]
+
+    from pipeline_report_pdf import sealed_photo
+
+    content, _ = await sealed_photo(
+        db, get_inspection_original_storage(),
+        owner, report, document, binding,
+    )
+
+    await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
+    )
+
+    if content.startswith(bytes.fromhex("ffd8ff")):
+        media_type = "image/jpeg"
+    elif content.startswith(bytes.fromhex("89504e470d0a1a0a")):
+        media_type = "image/png"
+    elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        media_type = "image/webp"
+    else:
+        media_type = "application/octet-stream"
+
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/effective-report/pdf",
+    response_class=Response,
+)
+async def linked_effective_report_pdf(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+    submission_id: str | None = None,
+):
+    report = await linked_effective_report(
+        campaign_id, visit_id, owner, db, submission_id,
+    )
+
+    selected = report["selected_submission"]
+
+    if sum(len(doc["evidence"]) for doc in selected["documents"]) > 32:
+        raise WireError(413, "INSPECTION_REPORT_EVIDENCE_LIMIT")
+
+    from pipeline_report_pdf import render_inspection_pdf
+
+    content = await render_inspection_pdf(
+        report, owner, db,
+        get_inspection_original_storage(),
+        report["vendor_id"],
+    )
+
+    confirmed = await linked_effective_report(
+        campaign_id, visit_id, owner, db,
+        selected["submission_id"],
+    )
+
+    if confirmed["selected_submission"]["manifest_digest"] != selected["manifest_digest"]:
+        raise WireError(409, "INSPECTION_REPORT_CHANGED")
+
+    if submission_id is None and (
+        confirmed["effective_submission_id"] != report["effective_submission_id"]
+    ):
+        raise WireError(409, "INSPECTION_REPORT_CHANGED")
+
+    filename = f'inspection-{selected["submission_id"]}.pdf'
+
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

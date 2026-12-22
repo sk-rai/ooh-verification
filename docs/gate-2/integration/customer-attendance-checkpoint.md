@@ -30,3 +30,7 @@ Android API contract:
 - POST /api/tracks/sync retains existing acknowledgement fields and adds tracks, a list of affected UTC-date rows.
 
 Hosted and Android acceptance remain pending. Production release requires a separate decision following staging verification.
+
+## Combined staging candidate
+
+Both revision-035 branches upgraded to 036_merge_gate3_attendance on disposable databases. Attendance events, active campaign selection, linked correction lifecycle, concurrent corrections, direct cross-membership database guards and the combined production web build passed. Hosted migration uses the staging-only maintenance entrypoint and verifies restricted event and correction permissions.

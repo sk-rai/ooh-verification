@@ -3,6 +3,10 @@ import { type FormEvent, useEffect, useRef, useState } from 'react'
 import api from '../services/api'
 import OwnerInspectionForms from './OwnerInspectionForms'
 import CampaignInspectionReport from './CampaignInspectionReport'
+import CampaignMultiDocumentReview from './CampaignMultiDocumentReview'
+
+const v3Enabled =
+  import.meta.env.VITE_GATE3_V3_ENABLED === 'true'
 
 type InspectionStatus = 'open' | 'submitted' | 'revoked' | 'expired' | 'membership_lost'
 
@@ -12,6 +16,11 @@ interface CampaignInspection {
   title: string | null
   status: InspectionStatus
   submission_id: string | null
+  documents?: {
+    ordinal: number
+    form_version_id: string
+    title: string | null
+  }[]
 }
 
 interface Membership {
@@ -58,18 +67,46 @@ function readSaved(key: string): SavedIssuance | undefined {
   }
 }
 
-export default function CampaignInspectionsPanel({
-  campaignId,
-  ownerId,
-  tenant,
-}: {
+interface InspectionPanelProps {
   campaignId: string
   ownerId: string
   tenant: string
-}) {
+}
+
+export default function CampaignInspectionsPanel(props: InspectionPanelProps) {
+  const [multi, setMulti] = useState(false)
+
+  return <div className="space-y-4">
+    {v3Enabled && (
+      <div className="flex gap-2">
+        <button
+          type="button"
+          aria-pressed={!multi}
+          className={`rounded border px-4 py-2 ${!multi ? 'bg-blue-600 text-white' : ''}`}
+          onClick={() => setMulti(false)}
+        >
+          Single form
+        </button>
+        <button
+          type="button"
+          aria-pressed={multi}
+          className={`rounded border px-4 py-2 ${multi ? 'bg-blue-600 text-white' : ''}`}
+          onClick={() => setMulti(true)}
+        >
+          Two forms
+        </button>
+      </div>
+    )}
+    <InspectionPanel key={multi ? 'v3' : 'v2'} {...props} multi={multi} />
+  </div>
+}
+
+function InspectionPanel({
+  campaignId, ownerId, tenant, multi,
+}: InspectionPanelProps & { multi: boolean }) {
   const tenantHeaders = { 'X-Tenant-ID': tenant }
-  const base = `/api/v2/campaigns/${encodeURIComponent(campaignId)}`
-  const storageKey = `gate2-campaign-issuance:${tenant || 'default'}:${ownerId}:${campaignId}`
+  const base = `/api/${multi ? "v3" : "v2"}/campaigns/${encodeURIComponent(campaignId)}`
+  const storageKey = `${multi ? 'gate3' : 'gate2'}-campaign-issuance:${tenant || 'default'}:${ownerId}:${campaignId}`
   const busy = useRef(false)
   const [saved, setSaved] = useState(() => readSaved(storageKey))
   const [issuing, setIssuing] = useState(false)
@@ -183,14 +220,23 @@ export default function CampaignInspectionsPanel({
       entry => entry.campaign_assignment_id === fields.get('membership'),
     )
     const form = forms.find(entry => entry.form_version_id === fields.get('form'))
-    if (!membership || !form) return
-    if (!window.confirm(`Issue ${form.title} to ${membership.name} (${membership.vendor_id})?`)) return
+    const second = multi
+      ? forms.find(entry => entry.form_version_id === fields.get('secondForm'))
+      : undefined
+
+    if (!membership || !form || (multi && !second)) return
+
+    const title = second ? `${form.title}, then ${second.title}` : form.title
+
+    if (!window.confirm(`Issue ${title} to ${membership.name} (${membership.vendor_id})?`)) return
     void send({
       key: crypto.randomUUID(),
       body: JSON.stringify({
         campaign_assignment_id: membership.campaign_assignment_id,
         vendor_id: membership.vendor_id,
-        form_version_id: form.form_version_id,
+        ...(multi && second
+          ? { form_version_ids: [form.form_version_id, second.form_version_id] }
+          : { form_version_id: form.form_version_id }),
       }),
     })
   }
@@ -198,7 +244,7 @@ export default function CampaignInspectionsPanel({
   return (
     <section aria-labelledby="campaign-inspections-heading" className="space-y-4">
       <h3 id="campaign-inspections-heading" className="text-lg font-medium text-gray-900">
-        Campaign inspections
+        {multi ? 'Two-form campaign inspections' : 'Campaign inspections'}
       </h3>
 
       {error && (
@@ -210,7 +256,8 @@ export default function CampaignInspectionsPanel({
         </div>
       )}
 
-      <OwnerInspectionForms tenant={tenant} onPublished={refresh} />
+      {!multi && <OwnerInspectionForms tenant={tenant} onPublished={refresh} />}
+      {multi && <button type="button" className="text-blue-700 text-sm" onClick={refresh}>Refresh inspections and forms</button>}
       {issueError && <p role="alert">{issueError}</p>}
       {issued && <p role="status">Inspection issued.</p>}
       {saved ? (
@@ -231,7 +278,7 @@ export default function CampaignInspectionsPanel({
             </select>
           </label>
           <label className="block">
-            Published form
+            {multi ? 'First published form' : 'Published form'}
             <select name="form" defaultValue="" required disabled={issuing}>
               <option value="" disabled>Select a published form</option>
               {forms.map(form => (
@@ -241,7 +288,22 @@ export default function CampaignInspectionsPanel({
               ))}
             </select>
           </label>
-          <button type="submit" disabled={issuing}>Issue inspection</button>
+          {multi && (
+            <label className="block">
+              Second published form
+              <select name="secondForm" defaultValue="" required disabled={issuing}>
+                <option value="" disabled>Select the second form</option>
+                {forms.map(form => (
+                  <option key={form.form_version_id} value={form.form_version_id}>
+                    {form.title} (revision {form.draft_revision})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button type="submit" disabled={issuing}>
+            {multi ? 'Issue two-form inspection' : 'Issue inspection'}
+          </button>
         </form>
       )}
       {formsError && (
@@ -258,7 +320,15 @@ export default function CampaignInspectionsPanel({
         <ul className="space-y-4">
           {rows.map(row => (
             <li key={row.visit_id} className="border-b border-gray-200">
-              <p className="text-sm font-medium text-gray-900">{row.title ?? 'Inspection'}</p>
+              {multi && row.documents ? (
+                <ol className="list-decimal pl-5 text-sm font-medium text-gray-900">
+                  {row.documents.map(document => (
+                    <li key={document.ordinal}>{document.title ?? 'Inspection form'}</li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="text-sm font-medium text-gray-900">{row.title ?? 'Inspection'}</p>
+              )}
               <p className="text-sm text-gray-600">
                 Vendor {row.vendor_id} · {statusLabels[row.status]}
               </p>
@@ -267,7 +337,23 @@ export default function CampaignInspectionsPanel({
                   {reportVisit === row.visit_id ? 'Close report' : 'View completed inspection'}
                 </button>
               )}
-              {reportVisit === row.visit_id && <CampaignInspectionReport key={row.visit_id} base={base} visitId={row.visit_id} tenant={tenant} />}
+              {reportVisit === row.visit_id && (
+                multi
+                  ? <CampaignMultiDocumentReview
+                      key={row.visit_id}
+                      base={base}
+                      visitId={row.visit_id}
+                      ownerId={ownerId}
+                      tenant={tenant}
+                      onChanged={refresh}
+                    />
+                  : <CampaignInspectionReport
+                      key={row.visit_id}
+                      base={base}
+                      visitId={row.visit_id}
+                      tenant={tenant}
+                    />
+              )}
             </li>
           ))}
         </ul>
