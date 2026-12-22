@@ -110,6 +110,8 @@ async def migrate_staging(conn, url):
     print("PASS staging migration 035", flush=True)
 
     await conn.execute(GRANTS)
+    await conn.execute("BEGIN;\n\nGRANT INSERT ON clients TO tc_gate2_runtime;\n\nGRANT SELECT, INSERT\nON subscriptions\nTO tc_gate2_runtime;\n\nGRANT UPDATE (\n    photos_used,\n    vendors_used,\n    campaigns_used,\n    storage_used_mb,\n    updated_at\n)\nON subscriptions\nTO tc_gate2_runtime;\n\nGRANT INSERT\nON campaigns, location_profiles, vendors,\n   vendor_client_associations\nTO tc_gate2_runtime;\n\nGRANT SELECT, INSERT\nON page_views\nTO tc_gate2_runtime;\n\nDO $$\nDECLARE\n    sequence_name text;\nBEGIN\n    sequence_name := pg_get_serial_sequence('public.page_views', 'id');\n\n    IF sequence_name IS NOT NULL THEN\n        EXECUTE format(\n            'GRANT USAGE ON SEQUENCE %s TO tc_gate2_runtime',\n            sequence_name\n        );\n    END IF;\nEND;\n$$;\n\nCOMMIT;\n")
+    print("PASS staging onboarding grants applied", flush=True)
 
     print("PASS scoped runtime grants applied", flush=True)
 
