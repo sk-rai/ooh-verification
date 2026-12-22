@@ -25,17 +25,10 @@ async def handle_generate_pdf(db: AsyncSession, payload: dict):
     report_gen = ReportGenerator(db, chart_gen, map_gen, tenant_id=tenant_id, client_id=client_id)
 
     stats = await report_gen.get_campaign_statistics(campaign_code)
-    campaign_data = stats["campaign"]
-
+    report = await report_gen.get_campaign_report(campaign_code)
+    stats["report_rows"] = report["rows"]
+    campaign_data = report["campaign"]
     chart_images = {}
-    for chart_type in ["verification", "confidence", "timeline"]:
-        try:
-            chart_images[chart_type] = await report_gen.generate_chart_data(
-                campaign_code, chart_type, "png"
-            )
-        except Exception as e:
-            logger.warning(f"Chart {chart_type} generation failed: {e}")
-            chart_images[chart_type] = None
 
     pdf_gen = PDFGenerator()
     pdf_bytes = pdf_gen.generate_campaign_report(

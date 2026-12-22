@@ -308,7 +308,13 @@ async def get_tracking_summary(
     request: Request = None,
     db: AsyncSession = Depends(get_db),
     client: Client = Depends(get_current_client),
+    vendor_id: Optional[str] = None,
 ):
+    report, _ = await tracking_report(start_date,end_date,request,db,client,vendor_id)
+    return report
+
+
+async def tracking_report(start_date,end_date,request,db,client,vendor_id=None):
     """Get attendance summary for all vendors in date range."""
     # Tenant from authenticated principal — header must match or be absent.
     tenant_id = str(client.tenant_id)
@@ -325,21 +331,23 @@ async def get_tracking_summary(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format")
 
-    result = await db.execute(
-        select(VendorTrack).where(
+    if start_dt > end_dt:
+        raise HTTPException(400, "Invalid date range")
+    query = select(VendorTrack).where(
             VendorTrack.tenant_id == tenant_id,
             VendorTrack.track_date >= start_dt,
             VendorTrack.track_date <= end_dt,
             _visible_to(client.client_id),
-        ).order_by(VendorTrack.track_date.desc())
-    )
-    tracks = result.scalars().all()
+        ).order_by(VendorTrack.track_date.desc(), VendorTrack.vendor_id)
+    if vendor_id:
+        query = query.where(VendorTrack.vendor_id == vendor_id)
+    tracks = (await db.execute(query)).scalars().all()
 
     # Get vendor names
     vendor_ids = list(set(t.vendor_id for t in tracks))
     if vendor_ids:
         vendor_result = await db.execute(
-            select(Vendor).where(Vendor.vendor_id.in_(vendor_ids))
+            select(Vendor).where(Vendor.vendor_id.in_(vendor_ids), Vendor.tenant_id == tenant_id)
         )
         vendors = {v.vendor_id: v for v in vendor_result.scalars().all()}
     else:
@@ -350,6 +358,7 @@ async def get_tracking_summary(
         vendor = vendors.get(track.vendor_id)
         rows.append({
             "date": track.track_date.isoformat(),
+            "track_id": str(track.track_id),
             "vendor_id": track.vendor_id,
             "vendor_name": vendor.name if vendor else "",
             "vendor_phone": vendor.phone_number if vendor else "",
@@ -366,7 +375,54 @@ async def get_tracking_summary(
         "total_vendors": len(vendor_ids),
         "total_tracks": len(tracks),
         "rows": rows,
-    }
+    }, tracks
+
+
+
+@router.get("/export/{report_format}")
+async def export_tracking_report(
+    report_format: str, start_date: str, end_date: str,
+    vendor_id: Optional[str] = None, request: Request = None,
+    db: AsyncSession = Depends(get_db), client: Client = Depends(get_current_client)
+):
+    import csv, io
+    from fastapi.responses import Response, JSONResponse
+    from app.services.report_exports import table_pdf, safe_csv_value
+    if report_format not in ("csv","pdf","geojson"):
+        raise HTTPException(400,"Unsupported report format")
+    report, tracks = await tracking_report(start_date,end_date,request,db,client,vendor_id)
+    rows = report["rows"]
+    keys = ["date","vendor_id","vendor_name","start_time","end_time","duration_hours","distance_km","point_count","status","track_id"]
+    headers={"Content-Disposition":f"attachment; filename=trustcapture-tracking.{report_format}"}
+    if report_format=="csv":
+        output=io.StringIO(newline="")
+        writer=csv.writer(output); writer.writerow(keys)
+        for row in rows:
+            writer.writerow([safe_csv_value(row[key]) for key in keys])
+        return Response(output.getvalue(),media_type="text/csv",headers=headers)
+    if report_format=="pdf":
+        content=table_pdf("TrustCapture - GPS tracking report",
+                          f"Stored track dates (UTC): {start_date} to {end_date} | Vendor: {vendor_id or 'All'}",
+                          f"Vendors: {report['total_vendors']} | GPS tracks: {report['total_tracks']} | Span is time between recorded samples.",
+                          ["Track date","Vendor ID","Vendor","First (UTC)","Last (UTC)","Span (h)","Distance (km)","Points","Status"],
+                          [[row[key] for key in keys[:-1]] for row in rows],
+                          (24,20,58,26,26,22,25,20,22))
+        return Response(content,media_type="application/pdf",headers=headers)
+    features=[]
+    for row,track in zip(rows,tracks):
+        points=[]
+        for point in sorted(track.points or [],key=lambda p: p.get("timestamp_ms") or 0):
+            try:
+                lat,lon=float(point["lat"]),float(point["lon"])
+                if math.isfinite(lat) and math.isfinite(lon) and -90<=lat<=90 and -180<=lon<=180:
+                    points.append([lon,lat])
+            except (KeyError,ValueError,TypeError):
+                continue
+        if points:
+            geometry={"type":"LineString","coordinates":points} if len(points)>1 else {"type":"Point","coordinates":points[0]}
+            properties={key:row[key] for key in keys}
+            features.append({"type":"Feature","id":row["track_id"],"geometry":geometry,"properties":properties})
+    return JSONResponse({"type":"FeatureCollection","features":features},media_type="application/geo+json",headers=headers)
 
 
 @router.get("/me")

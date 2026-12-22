@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import Navigation from '../../components/Navigation';
 import PhotoMap from '../../components/Map/PhotoMap';
 import api from '../../services/api';
+import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, type ReportSelection } from '../../components/ReportFilterControls';
 
 interface PhotoLocation {
   id: string;
@@ -10,6 +11,7 @@ interface PhotoLocation {
   campaign_name: string;
   campaign_code: string;
   vendor_name: string;
+  vendor_id: string;
   latitude: number;
   longitude: number;
   verification_status: string;
@@ -48,49 +50,43 @@ export default function MapViewEnhanced() {
     campaign: searchParams.get('campaign') || '',
     status: searchParams.get('status') || '',
     vendor: searchParams.get('vendor') || '',
-    dateFrom: searchParams.get('dateFrom') || '',
-    dateTo: searchParams.get('dateTo') || '',
+    dateFrom: searchParams.get('dateFrom') || defaultSelection().start,
+    dateTo: searchParams.get('dateTo') || defaultSelection().end,
   });
 
+  const selection: ReportSelection = {start:filters.dateFrom,end:filters.dateTo,vendorId:filters.vendor};
   useEffect(() => {
-    fetchData();
-  }, []);
-
-  useEffect(() => {
-    // Update URL when filters change
     const params = new URLSearchParams();
-    Object.entries(filters).forEach(([key, value]) => {
-      if (value) params.set(key, value);
-    });
+    Object.entries(filters).forEach(([key,value]) => { if (value) params.set(key,value); });
     setSearchParams(params);
-  }, [filters]);
-
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [photosRes, campaignsRes] = await Promise.all([
-        api.get('/photos'),
-        api.get('/campaigns'),
-      ]);
-
-      setPhotos(photosRes.data.map((p: any) => ({
-        ...p,
-        id: p.photo_id,
+    const controller=new AbortController();
+    setPhotos([]); setSelectedPhoto(null); setError('');
+    if (!validSelection(selection)) { setLoading(false); return () => controller.abort(); }
+    setLoading(true);
+    Promise.all([
+      api.get('/api/photos/locations',{params:{...reportParams(selection),campaign_code:filters.campaign || undefined,status_filter:filters.status || undefined},signal:controller.signal}),
+      api.get('/api/campaigns',{params:{limit:1000},signal:controller.signal})
+    ]).then(([photosRes,campaignsRes]) => {
+      if (controller.signal.aborted) return;
+      setPhotos((photosRes.data.features || []).map((f:any) => ({
+        id:f.properties.photo_id,photo_id:f.properties.photo_id,campaign_name:f.properties.campaign_name,
+        campaign_code:f.properties.campaign_code,vendor_id:f.properties.vendor_id,vendor_name:f.properties.vendor_name,
+        latitude:f.geometry.coordinates[1],longitude:f.geometry.coordinates[0],
+        verification_status:f.properties.status,confidence_score:f.properties.confidence,
+        captured_at:f.properties.captured_at,thumbnail_url:f.properties.thumbnail_url,
       })));
-      setCampaigns(campaignsRes.data);
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to load map data');
-    } finally {
-      setLoading(false);
-    }
-  };
+      setCampaigns(campaignsRes.data.campaigns || []);
+    }).catch(() => { if (!controller.signal.aborted) setError('Failed to load selected map locations.'); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  },[filters]);
 
   const fetchCampaignLocations = async (campaignCode: string) => {
     try {
       const campaign = campaigns.find(c => c.campaign_code === campaignCode);
       if (!campaign) return;
 
-      const response = await api.get(`/campaigns/${campaign.campaign_id}/locations`);
+      const response = await api.get(`/api/campaigns/${campaign.campaign_id}/locations`);
       setCampaignLocations(response.data);
     } catch (err) {
       console.error('Failed to load campaign locations:', err);
@@ -105,33 +101,12 @@ export default function MapViewEnhanced() {
     }
   }, [filters.campaign, campaigns]);
 
-  const filteredPhotos = photos.filter(photo => {
-    if (filters.campaign && photo.campaign_code !== filters.campaign) return false;
-    if (filters.status && photo.verification_status !== filters.status) return false;
-    if (filters.vendor && photo.vendor_name !== filters.vendor) return false;
-    if (filters.dateFrom && new Date(photo.captured_at) < new Date(filters.dateFrom)) return false;
-    if (filters.dateTo && new Date(photo.captured_at) > new Date(filters.dateTo)) return false;
-    return true;
-  });
+  const filteredPhotos = photos;
 
   const handlePhotoClick = (photo: PhotoLocation) => {
     setSelectedPhoto(photo);
     // Optionally navigate to photo details
     // navigate(`/dashboard/photos/${photo.photo_id}`);
-  };
-
-  const exportGeoJSON = async () => {
-    try {
-      const campaign = campaigns.find(c => c.campaign_code === filters.campaign);
-      if (!campaign) {
-        alert('Please select a campaign first');
-        return;
-      }
-
-      window.open(`/api/reports/campaigns/${campaign.campaign_code}/geojson`, '_blank');
-    } catch (err) {
-      alert('Failed to export GeoJSON');
-    }
   };
 
   const getStatusColor = (status: string) => {
@@ -147,7 +122,6 @@ export default function MapViewEnhanced() {
     }
   };
 
-  const uniqueVendors = Array.from(new Set(photos.map(p => p.vendor_name))).sort();
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -168,8 +142,9 @@ export default function MapViewEnhanced() {
           )}
 
           {/* Filters */}
-          <div className="bg-white shadow rounded-lg p-6 mb-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="bg-white shadow rounded-lg p-6 mb-6 space-y-4">
+            <VendorDateFilters value={selection} onChange={value => setFilters({...filters,vendor:value.vendorId,dateFrom:value.start,dateTo:value.end})} />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Campaign</label>
                 <select
@@ -197,74 +172,19 @@ export default function MapViewEnhanced() {
                   <option value="verified">Verified</option>
                   <option value="flagged">Flagged</option>
                   <option value="rejected">Rejected</option>
+                  <option value="pending">Pending</option>
                 </select>
               </div>
 
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Vendor</label>
-                <select
-                  value={filters.vendor}
-                  onChange={(e) => setFilters({ ...filters, vendor: e.target.value })}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
-                >
-                  <option value="">All Vendors</option>
-                  {uniqueVendors.map((vendor) => (
-                    <option key={vendor} value={vendor}>
-                      {vendor}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">From Date</label>
-                <input
-                  type="date"
-                  value={filters.dateFrom}
-                  onChange={(e) => setFilters({ ...filters, dateFrom: e.target.value })}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">To Date</label>
-                <input
-                  type="date"
-                  value={filters.dateTo}
-                  onChange={(e) => setFilters({ ...filters, dateTo: e.target.value })}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
-                />
-              </div>
             </div>
-
-            <div className="mt-4 flex items-center justify-between">
-              <div className="text-sm text-gray-600">
-                Showing {filteredPhotos.length} of {photos.length} photos
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setFilters({
-                    campaign: '',
-                    status: '',
-                    vendor: '',
-                    dateFrom: '',
-                    dateTo: '',
-                  })}
-                  className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200"
-                >
-                  Clear Filters
-                </button>
-                <button
-                  onClick={exportGeoJSON}
-                  disabled={!filters.campaign}
-                  className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed flex items-center"
-                >
-                  <svg className="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
-                  Export GeoJSON
-                </button>
-              </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-sm text-gray-600">{filteredPhotos.length} matching locations</div>
+              <button onClick={() => {const defaults=defaultSelection();setFilters({campaign:'',status:'',vendor:'',dateFrom:defaults.start,dateTo:defaults.end})}}
+                className="px-4 py-2 bg-gray-100 rounded-md">Reset filters</button>
+              <ReportDownloadButtons basePath="/api/photos/locations/export"
+                filename={'trustcapture-map-' + (selection.vendorId || 'all') + '-' + selection.start + '-' + selection.end}
+                params={{...reportParams(selection),campaign_code:filters.campaign || undefined,status_filter:filters.status || undefined}}
+                disabled={loading || !!error || !validSelection(selection)} />
             </div>
           </div>
 

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import Navigation from '../../components/Navigation'
 import api from '../../services/api'
 import Plot from 'react-plotly.js'
+import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, reportTimeZone, dayInZone, type ReportSelection } from '../../components/ReportFilterControls'
 
 interface ReportStats {
   total_photos: number
@@ -47,30 +48,24 @@ interface PhotoRow {
   evidence_type?: string
 }
 
-function SiteVisitsTab({ startDate, endDate }: { startDate: string; endDate: string }) {
+function SiteVisitsTab({ selection }: { selection: ReportSelection }) {
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   useEffect(() => {
-    fetchSiteVisits()
-  }, [startDate, endDate])
-
-  const fetchSiteVisits = async () => {
+    const controller = new AbortController()
+    setData(null); setError('')
+    if (!validSelection(selection)) { setLoading(false); return () => controller.abort() }
     setLoading(true)
-    try {
-      const r = await api.get(`/api/reports/site-visits?start_date=${startDate}&end_date=${endDate}`)
-      setData(r.data)
-    } catch { setData(null) }
-    finally { setLoading(false) }
-  }
+    api.get('/api/reports/site-visits', { params: reportParams(selection), signal: controller.signal })
+      .then(response => { if (!controller.signal.aborted) setData(response.data) })
+      .catch(() => { if (!controller.signal.aborted) setError('Could not load the site visit report.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [selection])
 
-  const exportCSV = () => {
-    window.open(`${api.defaults.baseURL}/api/reports/site-visits/export/csv?start_date=${startDate}&end_date=${endDate}`, '_blank')
-  }
-  const exportPDF = () => {
-    window.open(`${api.defaults.baseURL}/api/reports/site-visits/export/pdf?start_date=${startDate}&end_date=${endDate}`, '_blank')
-  }
-
+  if (error) return <p role="alert" className="text-red-700">{error}</p>
   if (loading) return <div className="bg-white shadow rounded-lg p-6"><p className="text-gray-500 text-center py-8">Loading site visits...</p></div>
   if (!data || !data.rows) return <div className="bg-white shadow rounded-lg p-6"><p className="text-gray-500 text-center py-8">No site visit data available.</p></div>
 
@@ -82,12 +77,6 @@ function SiteVisitsTab({ startDate, endDate }: { startDate: string; endDate: str
         <div className="bg-white shadow rounded-lg p-4"><p className="text-sm text-gray-500">Total Captures</p><p className="text-2xl font-semibold text-gray-900">{String(data.summary?.total_captures ?? 0)}</p></div>
         <div className="bg-white shadow rounded-lg p-4"><p className="text-sm text-gray-500">Total Distance</p><p className="text-2xl font-semibold text-gray-900">{String(data.summary?.total_distance_km ?? 0)} km</p></div>
         <div className="bg-white shadow rounded-lg p-4"><p className="text-sm text-gray-500">Avg Hours/Vendor</p><p className="text-2xl font-semibold text-gray-900">{String(data.summary?.avg_hours_per_vendor ?? 0)}</p></div>
-      </div>
-
-      {/* Export Buttons */}
-      <div className="flex gap-2 mb-4">
-        <button onClick={exportCSV} className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 text-sm">📥 Export CSV</button>
-        <button onClick={exportPDF} className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 text-sm">📄 Export PDF</button>
       </div>
 
       {/* Table */}
@@ -147,75 +136,51 @@ export default function Reports() {
   const [activeTab, setActiveTab] = useState<'charts' | 'table' | 'site_visits'>('charts')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [dateRange, setDateRange] = useState({
-    start: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    end: new Date().toISOString().split('T')[0],
-  })
+  const [dateRange, setDateRange] = useState<ReportSelection>(() => defaultSelection())
 
   useEffect(() => {
-    fetchReportData()
-  }, [dateRange])
-
-  const fetchReportData = async () => {
+    const controller = new AbortController()
+    setError('')
+    setStats(null); setCampaignStats([]); setVendorStats([]); setTimeSeriesData([]); setTableData([])
+    if (!validSelection(dateRange)) { setLoading(false); return () => controller.abort() }
     setLoading(true)
-    try {
-      const [statsRes, campaignsRes, vendorsRes, timeSeriesRes, tableRes] = await Promise.all([
-        api.get('/api/reports/statistics').catch(() => ({ data: {} })),
-        api.get('/api/reports/campaigns').catch(() => ({ data: [] })),
-        api.get('/api/reports/vendors').catch(() => ({ data: [] })),
-        api.get(`/api/reports/time-series?start=${dateRange.start}&end=${dateRange.end}`).catch(() => ({ data: [] })),
-        api.get(`/api/reports/table-data?start_date=${dateRange.start}&end_date=${dateRange.end}`).catch(() => ({ data: [] })),
-      ])
-
-      setStats(statsRes.data && typeof statsRes.data === 'object' ? statsRes.data : null)
-      setCampaignStats(Array.isArray(campaignsRes.data) ? campaignsRes.data : [])
-      setVendorStats(Array.isArray(vendorsRes.data) ? vendorsRes.data : [])
-      setTimeSeriesData(Array.isArray(timeSeriesRes.data) ? timeSeriesRes.data : [])
-      setTableData(Array.isArray(tableRes.data) ? tableRes.data : [])
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to load report data')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const exportCSV = async () => {
-    try {
-      const response = await api.get('/api/reports/export/csv', {
-        responseType: 'blob',
-        params: { start_date: dateRange.start, end_date: dateRange.end },
+    api.get('/api/reports/table-data', { params: reportParams(dateRange), signal: controller.signal })
+      .then(({data}) => {
+        if (controller.signal.aborted) return
+        const rows: PhotoRow[] = Array.isArray(data) ? data : []
+        const campaigns = new Map<string, CampaignStats>()
+        const vendors = new Map<string, { vendor_name: string; count: number; verified: number }>()
+        const timeline = new Map<string, number>()
+        let verified = 0, failed = 0
+        for (const row of rows) {
+          if (row.status === 'verified') verified++
+          if (['flagged','rejected','failed'].includes(row.status)) failed++
+          const campaignKey = row.campaign_code || 'quick'
+          const campaign = campaigns.get(campaignKey) || { campaign_name: row.campaign_name || 'Quick Capture', photo_count: 0, verified_count: 0 }
+          campaign.photo_count++
+          if (row.status === 'verified') campaign.verified_count++
+          campaigns.set(campaignKey, campaign)
+          const vendor = vendors.get(row.vendor_id) || { vendor_name: row.vendor_name || row.vendor_id, count: 0, verified: 0 }
+          vendor.count++
+          if (row.status === 'verified') vendor.verified++
+          vendors.set(row.vendor_id, vendor)
+          if (row.captured_at) {
+            const day = dayInZone(new Date(row.captured_at), reportTimeZone)
+            timeline.set(day, (timeline.get(day) || 0) + 1)
+          }
+        }
+        setTableData(rows)
+        setStats({ total_photos: rows.length, verified_photos: verified, failed_photos: failed,
+          pending_photos: rows.length-verified-failed, total_campaigns: campaigns.size, active_campaigns: 0,
+          total_vendors: vendors.size, active_vendors: vendors.size })
+        setCampaignStats([...campaigns.values()])
+        setVendorStats([...vendors.values()].map(v => ({vendor_name:v.vendor_name, photo_count:v.count, verification_rate:v.verified/v.count})))
+        setTimeSeriesData([...timeline.entries()].sort((a,b) => a[0].localeCompare(b[0])).map(([date,photo_count]) => ({date,photo_count})))
       })
-      
-      const url = window.URL.createObjectURL(new Blob([response.data]))
-      const link = document.createElement('a')
-      link.href = url
-      link.setAttribute('download', `trustcapture-report-${dateRange.start}-${dateRange.end}.csv`)
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-    } catch (err) {
-      alert('Failed to export CSV')
-    }
-  }
-
-  const exportPDF = async () => {
-    try {
-      const response = await api.get('/api/reports/export/pdf', {
-        responseType: 'blob',
-        params: { start_date: dateRange.start, end_date: dateRange.end },
-      })
-      
-      const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
-      const link = document.createElement('a')
-      link.href = url
-      link.setAttribute('download', `trustcapture-report-${dateRange.start}-${dateRange.end}.pdf`)
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-    } catch (err) {
-      alert('Failed to export PDF')
-    }
-  }
+      .catch(() => { if (!controller.signal.aborted) setError('Failed to load the selected report.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [dateRange])
 
   // Verification Status Pie Chart
   const verificationPieChart = stats ? {
@@ -241,20 +206,20 @@ export default function Reports() {
       y: campaignStats.map(c => c.photo_count),
       type: 'bar' as const,
       marker: { color: '#3b82f6' },
-      name: 'Total Photos',
+      name: 'Total Media',
     }, {
       x: campaignStats.map(c => c.campaign_name),
       y: campaignStats.map(c => c.verified_count),
       type: 'bar' as const,
       marker: { color: '#10b981' },
-      name: 'Verified Photos',
+      name: 'Verified Media',
     }],
     layout: {
       title: 'Campaign Performance',
       height: 300,
       margin: { t: 40, b: 80, l: 60, r: 40 },
       xaxis: { title: 'Campaign' },
-      yaxis: { title: 'Photo Count' },
+      yaxis: { title: 'Media Count' },
       barmode: 'group' as const,
     },
   } : null
@@ -291,7 +256,7 @@ export default function Reports() {
       height: 300,
       margin: { t: 40, b: 60, l: 60, r: 40 },
       xaxis: { title: 'Date' },
-      yaxis: { title: 'Photo Count' },
+      yaxis: { title: 'Media Count' },
     },
   } : null
 
@@ -313,48 +278,11 @@ export default function Reports() {
             </div>
           )}
 
-          {/* Date Range & Export */}
-          <div className="bg-white shadow rounded-lg p-6 mb-6">
-            <div className="flex flex-wrap items-end gap-4">
-              <div className="flex-1 min-w-[200px]">
-                <label className="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
-                <input
-                  type="date"
-                  value={dateRange.start}
-                  onChange={(e) => setDateRange({ ...dateRange, start: e.target.value })}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
-                />
-              </div>
-              <div className="flex-1 min-w-[200px]">
-                <label className="block text-sm font-medium text-gray-700 mb-1">End Date</label>
-                <input
-                  type="date"
-                  value={dateRange.end}
-                  onChange={(e) => setDateRange({ ...dateRange, end: e.target.value })}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={exportCSV}
-                  className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 flex items-center"
-                >
-                  <svg className="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
-                  Export CSV
-                </button>
-                <button
-                  onClick={exportPDF}
-                  className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 flex items-center"
-                >
-                  <svg className="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                  </svg>
-                  Export PDF
-                </button>
-              </div>
-            </div>
+          <div className="bg-white shadow rounded-lg p-6 mb-6 space-y-4">
+            <VendorDateFilters value={dateRange} onChange={setDateRange} />
+            <ReportDownloadButtons basePath={activeTab === 'site_visits' ? '/api/reports/site-visits/export' : '/api/reports/export'}
+              filename={(activeTab === 'site_visits' ? 'site-visits' : 'trustcapture-report') + '-' + (dateRange.vendorId || 'all') + '-' + dateRange.start + '-' + dateRange.end}
+              params={reportParams(dateRange)} disabled={loading || !!error || !validSelection(dateRange)} />
           </div>
 
           {loading ? (
@@ -368,7 +296,7 @@ export default function Reports() {
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
                   <div className="bg-white overflow-hidden shadow rounded-lg">
                     <div className="p-5">
-                      <dt className="text-sm font-medium text-gray-500 truncate">Total Photos</dt>
+                      <dt className="text-sm font-medium text-gray-500 truncate">Total Media</dt>
                       <dd className="mt-1 text-3xl font-semibold text-gray-900">{stats.total_photos}</dd>
                     </div>
                   </div>
@@ -421,7 +349,7 @@ export default function Reports() {
                     <table className="min-w-full divide-y divide-gray-200">
                       <thead className="bg-gray-50">
                         <tr>
-                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Photo ID</th>
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Media ID</th>
                           <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Campaign</th>
                           <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vendor</th>
                           <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
@@ -493,7 +421,7 @@ export default function Reports() {
                   </div>
                 </div>
               ) : activeTab === 'site_visits' ? (
-                <SiteVisitsTab startDate={dateRange.start} endDate={dateRange.end} />
+                <SiteVisitsTab selection={dateRange} />
               ) : (
               <>
               {/* Charts Grid */}

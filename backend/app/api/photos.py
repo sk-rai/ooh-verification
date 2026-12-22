@@ -155,11 +155,17 @@ async def list_photos(
 @router.get("/locations")
 async def get_photo_locations(
     db: AsyncSession = Depends(get_db),
-    client: Client = Depends(get_current_client)
+    client: Client = Depends(get_current_client),
+    start_date: Optional[str] = None, end_date: Optional[str] = None,
+    vendor_id: Optional[str] = None, campaign_code: Optional[str] = None,
+    status_filter: Optional[str] = None, timezone_name: str = 'UTC',
 ):
     """Get photo locations for map view."""
     from app.models import SensorData as SD, Campaign as Cam, Vendor as Ven
     from app.models.evidence import Evidence
+    from sqlalchemy import func, cast, String
+    from app.services.report_data import date_bounds
+    start, end = date_bounds(start_date, end_date, timezone_name)
     client_campaign_ids = select(Campaign.campaign_id).where(Campaign.client_id == client.client_id)
     # Photos: campaign owned by this client; campaign and photo both in this client's tenant.
     from app.core.photo_visibility import photo_visibility_clause
@@ -179,14 +185,29 @@ async def get_photo_locations(
             SD.gps_longitude.isnot(None)
         )
         .order_by(Photo.capture_timestamp.desc().nulls_last(), Photo.photo_id.desc())
-        .limit(500)
     )
+    photo_time = func.coalesce(Photo.capture_timestamp,Photo.created_at)
+    if start is not None:
+        query = query.where(photo_time >= start)
+    if end is not None:
+        query = query.where(photo_time < end)
+    if vendor_id:
+        query = query.where(Photo.vendor_id == vendor_id)
+    if campaign_code:
+        query = query.where(Cam.campaign_code == campaign_code)
+    if status_filter:
+        query = query.where(cast(Photo.verification_status,String) == status_filter)
+    if start is None or end is None:
+        query = query.limit(500)
     result = await db.execute(query)
     rows = result.all()
     storage = get_storage_service()
     features = []
     for row in rows:
         p = row[0]
+        lat, lon = float(row.gps_latitude), float(row.gps_longitude)
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
         features.append({
             "type": "Feature",
             "geometry": {
@@ -195,6 +216,9 @@ async def get_photo_locations(
             },
             "properties": {
                 "photo_id": str(p.photo_id),
+                "vendor_id": p.vendor_id,
+                "evidence_type": "photo",
+                "accuracy": row.gps_accuracy or 0,
                 "status": p.verification_status.value if hasattr(p.verification_status, 'value') else str(p.verification_status),
                 "confidence": p.verification_confidence or 0,
                 "flags": p.verification_flags or [],
@@ -223,8 +247,20 @@ async def get_photo_locations(
             Evidence.longitude.isnot(None),
         )
         .order_by(Evidence.capture_timestamp.desc().nulls_last(), Evidence.evidence_id.desc())
-        .limit(500)
     )
+    evidence_time = func.coalesce(Evidence.capture_timestamp,Evidence.created_at)
+    if start is not None:
+        evidence_query = evidence_query.where(evidence_time >= start)
+    if end is not None:
+        evidence_query = evidence_query.where(evidence_time < end)
+    if vendor_id:
+        evidence_query = evidence_query.where(Evidence.vendor_id == vendor_id)
+    if campaign_code:
+        evidence_query = evidence_query.where(Cam.campaign_code == campaign_code)
+    if status_filter:
+        evidence_query = evidence_query.where(Evidence.verification_status == status_filter)
+    if start is None or end is None:
+        evidence_query = evidence_query.limit(500)
     evidence_rows = (await db.execute(evidence_query)).all()
     for row in evidence_rows:
         e = row[0]
@@ -245,6 +281,9 @@ async def get_photo_locations(
             "geometry": {"type": "Point", "coordinates": [lon, lat]},
             "properties": {
                 "photo_id": str(e.evidence_id),
+                "vendor_id": e.vendor_id,
+                "evidence_type": e.evidence_type,
+                "accuracy": e.accuracy or 0,
                 "status": ev_status.value if hasattr(ev_status, 'value') else str(ev_status),
                 "confidence": e.verification_confidence or 0,
                 "flags": e.verification_flags or [],
@@ -260,6 +299,42 @@ async def get_photo_locations(
     return {"type": "FeatureCollection", "features": features}
 
 
+
+
+
+@router.get("/locations/export/{report_format}")
+async def export_map_locations(
+    report_format: str, start_date: str, end_date: str,
+    vendor_id: Optional[str] = None, campaign_code: Optional[str] = None,
+    status_filter: Optional[str] = None, timezone_name: str = "UTC",
+    db: AsyncSession = Depends(get_db), client: Client = Depends(get_current_client)
+):
+    from fastapi.responses import Response, JSONResponse
+    from app.services.report_exports import evidence_csv, evidence_pdf, evidence_geojson
+    if report_format not in ("csv","pdf","geojson"):
+        raise HTTPException(400,"Unsupported report format")
+    collection = await get_photo_locations(
+        db=db,client=client,start_date=start_date,end_date=end_date,vendor_id=vendor_id,
+        campaign_code=campaign_code,status_filter=status_filter,timezone_name=timezone_name
+    )
+    rows = []
+    for feature in collection["features"]:
+        meta = feature["properties"]
+        lon, lat = feature["geometry"]["coordinates"]
+        rows.append({
+            "photo_id":meta["photo_id"],"vendor_id":meta["vendor_id"],"vendor_name":meta["vendor_name"],
+            "campaign_code":meta["campaign_code"],"campaign_name":meta["campaign_name"] or "Quick Capture",
+            "status":meta["status"],"confidence":meta["confidence"],"latitude":lat,"longitude":lon,
+            "accuracy":meta["accuracy"],"captured_at":meta["captured_at"],"evidence_type":meta["evidence_type"],
+            "rejection_reasons":meta["flags"],"has_location":True,
+        })
+    headers={"Content-Disposition":f"attachment; filename=trustcapture-map.{report_format}"}
+    if report_format=="csv":
+        return Response(evidence_csv(rows),media_type="text/csv",headers=headers)
+    if report_format=="pdf":
+        period=f"{start_date} to {end_date} | {timezone_name} | Vendor: {vendor_id or 'All'}"
+        return Response(evidence_pdf(rows,start_date,end_date,title="TrustCapture - Map location report",period=period),media_type="application/pdf",headers=headers)
+    return JSONResponse(evidence_geojson(rows),media_type="application/geo+json",headers=headers)
 
 
 def validate_photo_file(file: UploadFile) -> bytes:

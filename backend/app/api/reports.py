@@ -35,42 +35,44 @@ def get_report_generator(
 @router.get("/campaigns/{campaign_code}/csv")
 async def download_csv_report(
     campaign_code: str,
+    report_format: str = "detailed",
     current_client: Client = Depends(get_current_client),
-    report_gen: ReportGenerator = Depends(get_report_generator)
+    report_gen: ReportGenerator = Depends(get_report_generator),
+    start_date: str = None, end_date: str = None, vendor_id: str = None, timezone_name: str = 'UTC'
 ):
-    """
-    Download CSV report for a campaign.
-    
-    Returns CSV file with all photo data including:
-    - Photo metadata
-    - GPS coordinates with 7 decimal precision
-    - Sensor data summary
-    - Verification status
-    - Audit flags
-    
-    Requirements: 3.1, 3.2, 3.3, 3.4, 7.1
-    """
+    """Download all campaign evidence or the detailed photo CSV."""
+    from app.services.report_exports import evidence_csv
+    if report_format not in ("detailed", "activity"):
+        raise HTTPException(400, "Invalid report format")
     try:
-        csv_content = await report_gen.generate_csv_report(campaign_code)
-        
+        if report_format == "activity":
+            report = await report_gen.get_campaign_report(campaign_code,start_date,end_date,vendor_id,timezone_name)
+            content = evidence_csv(report["rows"])
+        else:
+            content = await report_gen.generate_csv_report(campaign_code,start_date,end_date,vendor_id,timezone_name)
         return StreamingResponse(
-            io.StringIO(csv_content),
-            media_type="text/csv",
-            headers={
-                "Content-Disposition": f"attachment; filename=campaign_{campaign_code}_report.csv"
-            }
+            io.StringIO(content), media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=campaign_{campaign_code}_report.csv"}
         )
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error generating CSV report: {str(e)}")
+        raise HTTPException(404, str(e))
+
+
+@router.get("/campaigns/{campaign_code}/activity")
+async def get_campaign_activity(campaign_code: str, report_gen: ReportGenerator = Depends(get_report_generator),
+                                start_date: str = None, end_date: str = None, vendor_id: str = None, timezone_name: str = 'UTC'):
+    try:
+        return await report_gen.get_campaign_report(campaign_code,start_date,end_date,vendor_id,timezone_name)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @router.get("/campaigns/{campaign_code}/geojson")
 async def download_geojson_report(
     campaign_code: str,
     current_client: Client = Depends(get_current_client),
-    report_gen: ReportGenerator = Depends(get_report_generator)
+    report_gen: ReportGenerator = Depends(get_report_generator),
+    start_date: str = None, end_date: str = None, vendor_id: str = None, timezone_name: str = 'UTC'
 ):
     """
     Download GeoJSON report for a campaign.
@@ -81,7 +83,12 @@ async def download_geojson_report(
     Requirements: 3.1, 3.2, 3.3, 3.4
     """
     try:
-        geojson_data = await report_gen.generate_geojson_report(campaign_code)
+        if start_date or end_date or vendor_id:
+            from app.services.report_exports import evidence_geojson
+            report = await report_gen.get_campaign_report(campaign_code,start_date,end_date,vendor_id,timezone_name)
+            geojson_data = evidence_geojson(report["rows"])
+        else:
+            geojson_data = await report_gen.generate_geojson_report(campaign_code)
         
         return JSONResponse(
             content=geojson_data,
@@ -91,6 +98,8 @@ async def download_geojson_report(
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error generating GeoJSON report: {str(e)}")
 
@@ -99,7 +108,8 @@ async def download_geojson_report(
 async def download_pdf_report(
     campaign_code: str,
     current_client: Client = Depends(get_current_client),
-    report_gen: ReportGenerator = Depends(get_report_generator)
+    report_gen: ReportGenerator = Depends(get_report_generator),
+    start_date: str = None, end_date: str = None, vendor_id: str = None, timezone_name: str = 'UTC'
 ):
     """
     Download PDF report for a campaign.
@@ -119,27 +129,14 @@ async def download_pdf_report(
         # nonexistent campaigns always get the same 404 as the other report endpoints.
         stats = await report_gen.get_campaign_statistics(campaign_code)
         from app.services.pdf_generator import PDFGenerator
-        campaign_data = stats['campaign']
-        
-        # Generate charts as PNG images
-        chart_images = {}
-        for chart_type in ['verification', 'confidence', 'timeline']:
-            try:
-                chart_images[chart_type] = await report_gen.generate_chart_data(
-                    campaign_code, chart_type, 'png'
-                )
-            except Exception as e:
-                print(f"Warning: Could not generate {chart_type} chart: {e}")
-                chart_images[chart_type] = None
-        
-        # Generate PDF
-        pdf_gen = PDFGenerator()
-        pdf_bytes = pdf_gen.generate_campaign_report(
-            campaign_data=campaign_data,
-            statistics=stats,
-            chart_images=chart_images
+        report = await report_gen.get_campaign_report(campaign_code,start_date,end_date,vendor_id,timezone_name)
+        stats["report_rows"] = report["rows"]
+        if start_date or end_date or vendor_id:
+            stats["report_period"] = f"{start_date or 'All'} to {end_date or 'Current'} | {timezone_name} | Vendor: {vendor_id or 'All'}"
+        pdf_bytes = PDFGenerator().generate_campaign_report(
+            campaign_data=report["campaign"], statistics=stats, chart_images={}
         )
-        
+
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -150,10 +147,12 @@ async def download_pdf_report(
     except ImportError as e:
         raise HTTPException(
             status_code=500,
-            detail="PDF generation not available. ReportLab library is not installed."
+            detail="PDF generation dependencies are unavailable."
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error generating PDF report: {str(e)}")
 
@@ -476,329 +475,34 @@ async def get_time_series(
     return [{"date": str(row.date), "photo_count": row.count, "count": row.count} for row in result.all()]
 
 
-@router.get("/export/csv")
-async def export_csv(
-    start_date: str = None,
-    end_date: str = None,
-    db: AsyncSession = Depends(get_db),
-    client: Client = Depends(get_current_client)
-):
-    """Export all photos as CSV."""
-    from app.models import Photo, Campaign, Vendor, SensorData
-    from datetime import datetime, timedelta
-
-    client_campaign_ids = select(Campaign.campaign_id).where(Campaign.client_id == client.client_id)
-    # Photos: campaign owned by this client; campaign and photo both in this client's tenant.
-    from app.core.photo_visibility import photo_visibility_clause
-    photo_vis = photo_visibility_clause(client)
-    query = (
-        select(Photo, Campaign.name.label("campaign_name"), Campaign.campaign_code,
-               Vendor.name.label("vendor_name"), Vendor.vendor_id.label("vid"),
-               SensorData.gps_latitude, SensorData.gps_longitude, SensorData.gps_accuracy)
-        .join(Campaign, Campaign.campaign_id == Photo.campaign_id, isouter=True)
-        .join(Vendor, Vendor.vendor_id == Photo.vendor_id, isouter=True)
-        .join(SensorData, SensorData.photo_id == Photo.photo_id, isouter=True)
-        .where(photo_vis)
-    )
-    if start_date:
-        query = query.where(Photo.created_at >= datetime.fromisoformat(start_date))
-    if end_date:
-        query = query.where(Photo.created_at <= datetime.fromisoformat(end_date) + timedelta(days=1))
-    query = query.order_by(Photo.created_at.desc())
-
-    result = await db.execute(query)
-    rows = result.all()
-
-    csv_lines = ["photo_id,campaign_code,campaign_name,vendor_id,vendor_name,status,confidence,latitude,longitude,accuracy,captured_at,rejection_reasons"]
-    for row in rows:
-        p = row[0]
-        flags = p.verification_flags or []
-        reasons = "; ".join(flags) if flags else ""
-        csv_lines.append(",".join([
-            str(p.photo_id),
-            str(row.campaign_code or ""),
-            str(row.campaign_name or "").replace(",", ";"),
-            str(row.vid or ""),
-            str(row.vendor_name or "").replace(",", ";"),
-            p.verification_status.value if hasattr(p.verification_status, 'value') else str(p.verification_status),
-            str(p.verification_confidence or 0),
-            str(row.gps_latitude or 0),
-            str(row.gps_longitude or 0),
-            str(row.gps_accuracy or 0),
-            p.created_at.isoformat() if p.created_at else "",
-            '"' + reasons.replace('"', '""') + '"',
-        ]))
-
-    csv_content = "\n".join(csv_lines)
-    return StreamingResponse(
-        io.StringIO(csv_content),
-        media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=trustcapture-report.csv"}
-    )
-
-
 @router.get("/table-data")
 async def get_table_data(
-    start_date: str = None,
-    end_date: str = None,
-    db: AsyncSession = Depends(get_db),
-    client: Client = Depends(get_current_client)
+    start_date: str = None, end_date: str = None,
+    db: AsyncSession = Depends(get_db), client: Client = Depends(get_current_client),
+    vendor_id: str = None, campaign_code: str = None, timezone_name: str = "UTC"
 ):
-    """Get photo data as JSON for the reports table view."""
-    from app.models import Photo, Campaign, Vendor, SensorData
-    from datetime import datetime, timedelta
-
-    client_campaign_ids = select(Campaign.campaign_id).where(Campaign.client_id == client.client_id)
-    # Photos: campaign owned by this client; campaign and photo both in this client's tenant.
-    from app.core.photo_visibility import photo_visibility_clause
-    photo_vis = photo_visibility_clause(client)
-    query = (
-        select(Photo, Campaign.name.label("campaign_name"), Campaign.campaign_code,
-               Vendor.name.label("vendor_name"), Vendor.vendor_id.label("vid"),
-               SensorData.gps_latitude, SensorData.gps_longitude, SensorData.gps_accuracy)
-        .join(Campaign, Campaign.campaign_id == Photo.campaign_id, isouter=True)
-        .join(Vendor, Vendor.vendor_id == Photo.vendor_id, isouter=True)
-        .join(SensorData, SensorData.photo_id == Photo.photo_id, isouter=True)
-        .where(photo_vis)
-    )
-    if start_date:
-        query = query.where(Photo.created_at >= datetime.fromisoformat(start_date))
-    if end_date:
-        query = query.where(Photo.created_at <= datetime.fromisoformat(end_date) + timedelta(days=1))
-    query = query.order_by(Photo.created_at.desc())
-
-    result = await db.execute(query)
-    rows = result.all()
-
-    photos_data = [
-        {
-            "photo_id": str(row[0].photo_id),
-            "evidence_type": "photo",
-            "campaign_code": row.campaign_code or "",
-            "campaign_name": row.campaign_name or "",
-            "vendor_id": row.vid or "",
-            "vendor_name": row.vendor_name or "",
-            "status": row[0].verification_status.value if hasattr(row[0].verification_status, 'value') else str(row[0].verification_status),
-            "confidence": row[0].verification_confidence or 0,
-            "latitude": float(row.gps_latitude) if row.gps_latitude else 0,
-            "longitude": float(row.gps_longitude) if row.gps_longitude else 0,
-            "accuracy": float(row.gps_accuracy) if row.gps_accuracy else 0,
-            "captured_at": row[0].created_at.isoformat() if row[0].created_at else None,
-            "rejection_reasons": row[0].verification_flags or [],
-        }
-        for row in rows
-    ]
-
-    # Also include evidence table records using the shared visibility predicate
-    # (campaign-bound + authorized Quick Capture; ACTIVE association + tenant guard).
-    from app.models.evidence import Evidence
-    from app.core.evidence_visibility import evidence_visibility_clause
-    evidence_query = (
-        select(Evidence, Campaign.name.label("campaign_name"), Campaign.campaign_code,
-               Vendor.name.label("vendor_name"), Vendor.vendor_id.label("vid"))
-        .join(Campaign, Campaign.campaign_id == Evidence.campaign_id, isouter=True)
-        .join(Vendor, Vendor.vendor_id == Evidence.vendor_id, isouter=True)
-        .where(evidence_visibility_clause(client))
-    )
-    if start_date:
-        evidence_query = evidence_query.where(Evidence.created_at >= datetime.fromisoformat(start_date))
-    if end_date:
-        evidence_query = evidence_query.where(Evidence.created_at <= datetime.fromisoformat(end_date) + timedelta(days=1))
-    evidence_query = evidence_query.order_by(Evidence.created_at.desc())
-
-    evidence_result = await db.execute(evidence_query)
-    evidence_rows = evidence_result.all()
-
-    evidence_data = [
-        {
-            "photo_id": str(row[0].evidence_id),
-            "evidence_type": row[0].evidence_type,
-            "campaign_code": row.campaign_code or "",
-            "campaign_name": row.campaign_name or "Quick Capture",
-            "vendor_id": row.vid or "",
-            "vendor_name": row.vendor_name or "",
-            "status": row[0].verification_status or "pending",
-            "confidence": row[0].verification_confidence or 0,
-            "latitude": row[0].latitude or 0,
-            "longitude": row[0].longitude or 0,
-            "accuracy": row[0].accuracy or 0,
-            "captured_at": row[0].created_at.isoformat() if row[0].created_at else None,
-            "rejection_reasons": row[0].verification_flags or [],
-        }
-        for row in evidence_rows
-    ]
-
-    # Merge and sort
-    combined = photos_data + evidence_data
-    combined.sort(key=lambda x: x.get("captured_at") or "", reverse=True)
-    return combined
+    from app.services.report_data import load_report_rows
+    return await load_report_rows(db, client, start_date, end_date,
+                                  vendor_id=vendor_id, campaign_code=campaign_code, timezone_name=timezone_name)
 
 
-@router.get("/export/pdf")
-async def export_pdf(
-    start_date: str = None,
-    end_date: str = None,
-    db: AsyncSession = Depends(get_db),
-    client: Client = Depends(get_current_client)
+@router.get("/export/{report_format}")
+async def export_report(
+    report_format: str, start_date: str = None, end_date: str = None,
+    vendor_id: str = None, campaign_code: str = None, timezone_name: str = "UTC",
+    db: AsyncSession = Depends(get_db), client: Client = Depends(get_current_client)
 ):
-    """Export summary as PDF."""
-    from sqlalchemy import func
-    from app.models import Photo, Campaign, Vendor, SensorData
-    from app.models.photo import VerificationStatus
-    from datetime import datetime, timedelta
-    from fpdf import FPDF
-
-    from app.models.vendor_client_association import VendorClientAssociation
-    client_campaign_ids = select(Campaign.campaign_id).where(Campaign.client_id == client.client_id)
-    # Photos: campaign owned by this client; campaign and photo both in this client's tenant.
-    from app.core.photo_visibility import photo_visibility_clause
-    photo_vis = photo_visibility_clause(client)
-
-    # Gather stats
-    total = (await db.execute(select(func.count()).select_from(Photo).where(photo_vis))).scalar() or 0
-    verified = (await db.execute(select(func.count()).select_from(Photo).where(photo_vis, Photo.verification_status == VerificationStatus.VERIFIED))).scalar() or 0
-    rejected = (await db.execute(select(func.count()).select_from(Photo).where(photo_vis, Photo.verification_status == VerificationStatus.REJECTED))).scalar() or 0
-    pending = total - verified - rejected
-    num_campaigns = (await db.execute(select(func.count()).select_from(Campaign).where(Campaign.client_id == client.client_id))).scalar() or 0
-    num_vendors = (await db.execute(select(func.count()).select_from(VendorClientAssociation).where(VendorClientAssociation.client_id == client.client_id))).scalar() or 0
-
-    # Gather photo rows
-    query = (
-        select(Photo, Campaign.name.label("campaign_name"), Campaign.campaign_code,
-               Vendor.name.label("vendor_name"), Vendor.vendor_id.label("vid"),
-               SensorData.gps_latitude, SensorData.gps_longitude)
-        .join(Campaign, Campaign.campaign_id == Photo.campaign_id, isouter=True)
-        .join(Vendor, Vendor.vendor_id == Photo.vendor_id, isouter=True)
-        .join(SensorData, SensorData.photo_id == Photo.photo_id, isouter=True)
-        .where(photo_vis)
-    )
-    if start_date:
-        query = query.where(Photo.created_at >= datetime.fromisoformat(start_date))
-    if end_date:
-        query = query.where(Photo.created_at <= datetime.fromisoformat(end_date) + timedelta(days=1))
-    query = query.order_by(Photo.created_at.desc())
-    result = await db.execute(query)
-    rows = result.all()
-
-    # Build PDF - all landscape
-    pdf = FPDF(orientation="L")
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
-
-    # Title
-    pdf.set_font("Helvetica", "B", 20)
-    pdf.cell(0, 12, "TrustCapture Report", new_x="LMARGIN", new_y="NEXT", align="C")
-    pdf.set_font("Helvetica", "", 10)
-    pdf.set_text_color(100, 100, 100)
-    date_label = f"Generated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}"
-    if start_date or end_date:
-        date_label += f"  |  Range: {start_date or 'all'} to {end_date or 'now'}"
-    pdf.cell(0, 8, date_label, new_x="LMARGIN", new_y="NEXT", align="C")
-    pdf.ln(8)
-
-    # Summary - compact horizontal boxes
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "B", 14)
-    pdf.cell(0, 10, "Summary", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(2)
-    summary_items = [
-        ("Total Photos", str(total)),
-        ("Verified", str(verified)),
-        ("Rejected", str(rejected)),
-        ("Pending", str(pending)),
-        ("Campaigns", str(num_campaigns)),
-        ("Vendors", str(num_vendors)),
-    ]
-    box_w = 43
-    pdf.set_fill_color(245, 245, 245)
-    for label, value in summary_items:
-        pdf.set_font("Helvetica", "", 8)
-        x = pdf.get_x()
-        y = pdf.get_y()
-        pdf.cell(box_w, 6, label, border="LTR", fill=True, align="C")
-        pdf.set_xy(x, y + 6)
-        pdf.set_font("Helvetica", "B", 14)
-        pdf.cell(box_w, 10, value, border="LBR", fill=True, align="C")
-        pdf.set_xy(x + box_w + 2, y)
-    pdf.ln(22)
-
-    # Photo details table
-    if rows:
-        pdf.set_font("Helvetica", "B", 14)
-        pdf.cell(0, 10, "Photo Details", new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(2)
-
-        col_widths = [38, 28, 20, 15, 38, 24]
-        total_fixed = sum(col_widths)
-        reasons_w = pdf.w - pdf.l_margin - pdf.r_margin - total_fixed
-
-        # Table header
-        pdf.set_font("Helvetica", "B", 8)
-        pdf.set_fill_color(59, 130, 246)
-        pdf.set_text_color(255, 255, 255)
-        headers = ["Campaign", "Vendor", "Status", "Conf", "Location", "Date"]
-        for i, h in enumerate(headers):
-            pdf.cell(col_widths[i], 7, h, border=1, fill=True, align="C")
-        pdf.cell(reasons_w, 7, "Rejection Reasons", border=1, fill=True, align="C")
-        pdf.ln()
-
-        # Table rows
-        pdf.set_font("Helvetica", "", 7)
-        pdf.set_text_color(0, 0, 0)
-        row_h = 5
-        for idx, row in enumerate(rows):
-            p = row[0]
-            bg = idx % 2 == 0
-            if bg:
-                pdf.set_fill_color(249, 250, 251)
-            else:
-                pdf.set_fill_color(255, 255, 255)
-
-            status = p.verification_status.value if hasattr(p.verification_status, 'value') else str(p.verification_status)
-            conf = f"{((p.verification_confidence or 0) * 100):.0f}%"
-            lat = f"{float(row.gps_latitude):.4f}" if row.gps_latitude else "N/A"
-            lon = f"{float(row.gps_longitude):.4f}" if row.gps_longitude else "N/A"
-            loc = f"{lat}, {lon}"
-            date_str = p.created_at.strftime("%Y-%m-%d") if p.created_at else "N/A"
-            flags = p.verification_flags or []
-
-            # Each flag on its own line
-            num_lines = max(len(flags), 1)
-            cell_h = row_h * num_lines
-
-            x_start = pdf.get_x()
-            y_start = pdf.get_y()
-
-            # Fixed columns
-            vals = [row.campaign_name or "", row.vendor_name or "", status, conf, loc, date_str]
-            for i, v in enumerate(vals):
-                pdf.set_xy(x_start + sum(col_widths[:i]), y_start)
-                pdf.cell(col_widths[i], cell_h, v, border=1, fill=bg, align="C" if i in [2, 3] else "L")
-
-            # Rejection reasons - one per line
-            pdf.set_xy(x_start + total_fixed, y_start)
-            if flags:
-                for fi, flag in enumerate(flags):
-                    pdf.set_xy(x_start + total_fixed, y_start + fi * row_h)
-                    border = "LR"
-                    if fi == 0:
-                        border = "TLR"
-                    if fi == len(flags) - 1:
-                        border = border.replace("R", "BR") if "B" not in border else border
-                        if fi == 0:
-                            border = "TLBR"
-                        else:
-                            border = "LBR"
-                    pdf.cell(reasons_w, row_h, f"  {flag}", border=border, fill=bg, align="L")
-            else:
-                pdf.cell(reasons_w, cell_h, "  -", border=1, fill=bg, align="L")
-
-            pdf.set_xy(x_start, y_start + cell_h)
-
-    pdf_bytes = pdf.output()
-
-    return Response(
-        content=bytes(pdf_bytes),
-        media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=trustcapture-report-{start_date or 'all'}-{end_date or 'now'}.pdf"}
-    )
+    from app.services.report_data import load_report_rows
+    from app.services.report_exports import evidence_csv, evidence_pdf, evidence_geojson
+    if report_format not in ("csv","pdf","geojson"):
+        raise HTTPException(400,"Unsupported report format")
+    rows = await load_report_rows(db, client, start_date, end_date,
+                                  vendor_id=vendor_id, campaign_code=campaign_code, timezone_name=timezone_name)
+    filename = f"trustcapture-report.{report_format}"
+    headers = {"Content-Disposition": f"attachment; filename={filename}"}
+    if report_format == "csv":
+        return StreamingResponse(io.StringIO(evidence_csv(rows)),media_type="text/csv",headers=headers)
+    if report_format == "pdf":
+        period = f"{start_date or 'All'} to {end_date or 'Current'} | {timezone_name} | Vendor: {vendor_id or 'All'}"
+        return Response(content=evidence_pdf(rows,start_date,end_date,period=period),media_type="application/pdf",headers=headers)
+    return JSONResponse(content=evidence_geojson(rows),media_type="application/geo+json",headers=headers)

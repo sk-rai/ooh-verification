@@ -78,7 +78,22 @@ class ReportGenerator:
             raise ValueError(f"Campaign {campaign_code} not found")
         return campaign
 
-    async def generate_csv_report(self, campaign_code: str) -> str:
+    async def get_campaign_report(self, campaign_code: str, start_date=None, end_date=None, vendor_id=None, timezone_name='UTC') -> Dict[str, Any]:
+        from types import SimpleNamespace
+        from app.services.report_data import load_report_rows
+
+        campaign = await self._get_owned_campaign(campaign_code)
+        principal = SimpleNamespace(client_id=campaign.client_id, tenant_id=campaign.tenant_id)
+        rows = await load_report_rows(self.db, principal, start_date, end_date, campaign_id=campaign.campaign_id, vendor_id=vendor_id, timezone_name=timezone_name)
+        return {
+            "campaign": {
+                "campaign_code": campaign.campaign_code, "name": campaign.name,
+                "start_date": campaign.start_date.isoformat(), "end_date": campaign.end_date.isoformat(),
+            },
+            "rows": rows,
+        }
+
+    async def generate_csv_report(self, campaign_code: str, start_date=None, end_date=None, vendor_id=None, timezone_name='UTC') -> str:
         """Generate CSV report for a campaign."""
         # First verify campaign exists
         campaign = await self._get_owned_campaign(campaign_code)
@@ -92,6 +107,16 @@ class ReportGenerator:
             .order_by(Photo.capture_timestamp.desc())
         )
         
+        from sqlalchemy import func
+        from app.services.report_data import date_bounds
+        start, end = date_bounds(start_date,end_date,timezone_name)
+        capture_time=func.coalesce(Photo.capture_timestamp,Photo.created_at)
+        if start is not None:
+            query=query.where(capture_time>=start)
+        if end is not None:
+            query=query.where(capture_time<end)
+        if vendor_id:
+            query=query.where(Photo.vendor_id==vendor_id)
         result = await self.db.execute(query)
         rows = result.all()
         
@@ -139,6 +164,36 @@ class ReportGenerator:
                 photo.s3_key if photo.s3_key else ''
             ])
         
+        # Preserve the detailed CSV columns, including current photo evidence.
+        from app.models.evidence import Evidence
+        from app.services.report_exports import safe_csv_value
+        query = select(Evidence).where(
+            Evidence.campaign_id == campaign.campaign_id,
+            Evidence.tenant_id == campaign.tenant_id, Evidence.evidence_type == "photo",
+        )
+        capture_time=func.coalesce(Evidence.capture_timestamp,Evidence.created_at)
+        if start is not None:
+            query=query.where(capture_time>=start)
+        if end is not None:
+            query=query.where(capture_time<end)
+        if vendor_id:
+            query=query.where(Evidence.vendor_id==vendor_id)
+        evidence=(await self.db.execute(query.order_by(capture_time.desc()))).scalars().all()
+        legacy_ids = {str(photo.photo_id) for photo, _, _ in rows}
+        for item in evidence:
+            if str(item.evidence_id) in legacy_ids:
+                continue
+            values = [
+                str(item.evidence_id), (item.capture_timestamp or item.created_at).isoformat(),
+                item.created_at.isoformat(), item.vendor_id, item.verification_status,
+                "", "", f"{item.latitude:.7f}" if item.latitude is not None else "",
+                f"{item.longitude:.7f}" if item.longitude is not None else "",
+                item.accuracy if item.accuracy is not None else "",
+                "", "", "", "", "", "", "", "",
+                item.verification_confidence if item.verification_confidence is not None else "",
+                "; ".join(str(flag) for flag in (item.verification_flags or [])), "",
+            ]
+            writer.writerow([safe_csv_value(value) for value in values])
         return output.getvalue()
 
     async def generate_geojson_report(self, campaign_code: str) -> Dict[str, Any]:
@@ -171,6 +226,23 @@ class ReportGenerator:
                 'audit_flags': audit_log.audit_flags if audit_log else []
             })
         
+        from app.models.evidence import Evidence
+        evidence = (await self.db.execute(select(Evidence).where(
+            Evidence.campaign_id == campaign.campaign_id, Evidence.tenant_id == campaign.tenant_id,
+            Evidence.latitude.isnot(None), Evidence.longitude.isnot(None),
+        ))).scalars().all()
+        photos = [photo for photo in photos if photo["latitude"] is not None and photo["longitude"] is not None]
+        existing = {str(photo["photo_id"]) for photo in photos}
+        for item in evidence:
+            if str(item.evidence_id) in existing:
+                continue
+            photos.append({
+                "photo_id": item.evidence_id, "latitude": item.latitude, "longitude": item.longitude,
+                "timestamp": item.capture_timestamp or item.created_at,
+                "verification_status": item.verification_status,
+                "match_confidence": item.verification_confidence, "vendor_id": item.vendor_id,
+                "gps_accuracy": item.accuracy, "audit_flags": item.verification_flags or [],
+            })
         return self.map_generator.generate_geojson(photos)
 
     async def get_campaign_statistics(self, campaign_code: str) -> Dict[str, Any]:

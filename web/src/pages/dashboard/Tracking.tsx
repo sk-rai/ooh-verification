@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { MapContainer, TileLayer, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet'
 import type { LatLngExpression, LatLngBoundsExpression } from 'leaflet'
 import Navigation from '../../components/Navigation'
 import api from '../../services/api'
+import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, reportTimeZone, dayInZone, type ReportSelection } from '../../components/ReportFilterControls'
 import 'leaflet/dist/leaflet.css'
 
 /**
@@ -27,27 +28,34 @@ export default function Tracking() {
   const [summary, setSummary] = useState<any>(null)
   const [selectedTrack, setSelectedTrack] = useState<any>(null)
   const [loading, setLoading] = useState(true)
-  const [dateRange, setDateRange] = useState({
-    start: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    end: new Date().toISOString().split('T')[0],
-  })
+  const [dateRange, setDateRange] = useState<ReportSelection>(() => defaultSelection(7,'UTC'))
+  const [error, setError] = useState('')
+  const routeRequest = useRef<AbortController | null>(null)
 
-  useEffect(() => { fetchSummary() }, [dateRange])
-
-  const fetchSummary = async () => {
+  useEffect(() => {
+    const controller = new AbortController()
+    routeRequest.current?.abort()
+    setSelectedTrack(null); setSummary(null); setError('')
+    if (!validSelection(dateRange)) { setLoading(false); return () => controller.abort() }
     setLoading(true)
-    try {
-      const r = await api.get(`/api/tracks/summary?start_date=${dateRange.start}&end_date=${dateRange.end}`)
-      setSummary(r.data)
-    } catch { setSummary(null) }
-    finally { setLoading(false) }
-  }
+    api.get('/api/tracks/summary', { params:reportParams(dateRange,'UTC'), signal:controller.signal })
+      .then(response => { if (!controller.signal.aborted) setSummary(response.data) })
+      .catch(() => { if (!controller.signal.aborted) setError('Failed to load selected GPS tracks.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => {controller.abort(); routeRequest.current?.abort()}
+  }, [dateRange])
 
   const viewTrack = async (vendorId: string, date: string) => {
+    routeRequest.current?.abort()
+    const controller = new AbortController()
+    routeRequest.current = controller
+    setSelectedTrack(null)
     try {
-      const r = await api.get(`/api/tracks/vendor/${vendorId}?date=${date}`)
-      setSelectedTrack(r.data)
-    } catch { setSelectedTrack(null) }
+      const response = await api.get('/api/tracks/vendor/' + vendorId, {params:{date},signal:controller.signal})
+      if (!controller.signal.aborted) setSelectedTrack(response.data)
+    } catch {
+      if (!controller.signal.aborted) setError('Failed to load the selected GPS route.')
+    }
   }
 
   const trackPoints = selectedTrack?.points || []
@@ -61,21 +69,15 @@ export default function Tracking() {
         <div className="px-4 py-6 sm:px-0">
           <div className="mb-6">
             <h2 className="text-2xl font-bold text-gray-900">GPS Tracking</h2>
-            <p className="text-gray-600 mt-1">Vendor field attendance and route visualization</p>
+            <p className="text-gray-600 mt-1">Vendor GPS activity and route visualization</p>
           </div>
 
-          {/* Date Filter */}
-          <div className="bg-white shadow rounded-lg p-6 mb-6">
-            <div className="flex flex-wrap items-end gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Start Date</label>
-                <input type="date" value={dateRange.start} onChange={(e) => setDateRange({...dateRange, start: e.target.value})} className="rounded-md border-gray-300 shadow-sm" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">End Date</label>
-                <input type="date" value={dateRange.end} onChange={(e) => setDateRange({...dateRange, end: e.target.value})} className="rounded-md border-gray-300 shadow-sm" />
-              </div>
-            </div>
+          <div className="bg-white shadow rounded-lg p-6 mb-6 space-y-4">
+            <VendorDateFilters value={dateRange} onChange={setDateRange} timezoneName="UTC" />
+            <ReportDownloadButtons basePath="/api/tracks/export"
+              filename={'trustcapture-tracking-' + (dateRange.vendorId || 'all') + '-' + dateRange.start + '-' + dateRange.end}
+              params={reportParams(dateRange,'UTC')} disabled={loading || !!error || !validSelection(dateRange)} />
+            {error && <p role="alert" className="text-red-700">{error}</p>}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -117,7 +119,7 @@ export default function Tracking() {
             {/* Attendance Table */}
             <div className="lg:col-span-1">
               <div className="bg-white shadow rounded-lg p-4">
-                <h3 className="text-lg font-medium text-gray-900 mb-4">Attendance Log</h3>
+                <h3 className="text-lg font-medium text-gray-900 mb-4">GPS Track Log</h3>
                 {loading ? <p className="text-gray-500 text-center py-4">Loading...</p> : (
                   <div className="space-y-2 max-h-[450px] overflow-y-auto">
                     {summary?.rows?.length === 0 && <p className="text-gray-500 text-center py-4">No tracking data yet</p>}

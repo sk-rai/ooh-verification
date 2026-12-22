@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Popup, useMap, Polyline } from 'react-leaflet'
 import Navigation from '../../components/Navigation'
 import api from '../../services/api'
+import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, reportTimeZone, dayInZone, type ReportSelection } from '../../components/ReportFilterControls'
 import 'leaflet/dist/leaflet.css'
 
 interface PhotoLocation {
@@ -9,6 +10,7 @@ interface PhotoLocation {
   campaign_name: string
   campaign_code: string
   vendor_name: string
+  vendor_id: string
   latitude: number
   longitude: number
   verification_status: string
@@ -36,39 +38,31 @@ export default function MapView() {
   const [error, setError] = useState('')
   const [selectedPhoto, setSelectedPhoto] = useState<PhotoLocation | null>(null)
   const [filters, setFilters] = useState({ campaign: '', status: '' })
-  const [campaigns, setCampaigns] = useState<Array<{ campaign_id: string; name: string }>>([])
+  const [campaigns, setCampaigns] = useState<Array<{ campaign_id: string; campaign_code: string; name: string }>>([])
+  const [selection, setSelection] = useState<ReportSelection>(() => defaultSelection())
 
-  useEffect(() => { fetchData() }, [])
-
-  const fetchData = async () => {
-    try {
-      const [photosRes, campaignsRes] = await Promise.all([
-        api.get('/api/photos/locations'),
-        api.get('/api/campaigns'),
-      ])
-      const locData = photosRes.data
-      const photoArr = Array.isArray(locData) ? locData : (locData?.features || []).map((f: any) => ({
-        photo_id: f.properties?.photo_id || '',
-        latitude: f.geometry?.coordinates?.[1] || 0,
-        longitude: f.geometry?.coordinates?.[0] || 0,
-        verification_status: f.properties?.status || 'pending',
-        confidence: f.properties?.confidence || 0,
-        flags: f.properties?.flags || [],
-        campaign_name: f.properties?.campaign_name || '',
-        campaign_code: f.properties?.campaign_code || '',
-        vendor_name: f.properties?.vendor_name || '',
-        photo_url: f.properties?.photo_url || '',
-        thumbnail_url: f.properties?.thumbnail_url || '',
-        captured_at: f.properties?.captured_at || '',
-      }))
-      setPhotos(photoArr)
-      setCampaigns(Array.isArray(campaignsRes.data) ? campaignsRes.data : (campaignsRes.data?.campaigns || []))
-    } catch (err: any) {
-      setError(err.response?.data?.detail || 'Failed to load map data')
-    } finally {
-      setLoading(false)
-    }
-  }
+  useEffect(() => {
+    const controller = new AbortController()
+    setSelectedPhoto(null); setPhotos([]); setError('')
+    if (!validSelection(selection)) { setLoading(false); return () => controller.abort() }
+    setLoading(true)
+    Promise.all([
+      api.get('/api/photos/locations', { params: {...reportParams(selection),campaign_code:filters.campaign || undefined,status_filter:filters.status || undefined}, signal:controller.signal }),
+      api.get('/api/campaigns', { params:{limit:1000}, signal:controller.signal }),
+    ]).then(([photosRes,campaignsRes]) => {
+      if (controller.signal.aborted) return
+      setPhotos((photosRes.data.features || []).map((f: any) => ({
+        photo_id:f.properties.photo_id, latitude:f.geometry.coordinates[1], longitude:f.geometry.coordinates[0],
+        verification_status:f.properties.status, confidence:f.properties.confidence, flags:f.properties.flags,
+        campaign_name:f.properties.campaign_name, campaign_code:f.properties.campaign_code,
+        vendor_id:f.properties.vendor_id, vendor_name:f.properties.vendor_name,
+        photo_url:f.properties.photo_url, thumbnail_url:f.properties.thumbnail_url, captured_at:f.properties.captured_at,
+      })))
+      setCampaigns(campaignsRes.data.campaigns || [])
+    }).catch(() => { if (!controller.signal.aborted) setError('Failed to load selected map locations.') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [selection,filters])
 
   const getStatusColor = (status: string): string => {
     switch (status) {
@@ -97,11 +91,7 @@ export default function MapView() {
     } catch { return 'N/A' }
   }
 
-  const filteredPhotos = photos.filter(photo => {
-    if (filters.campaign && photo.campaign_name !== filters.campaign) return false
-    if (filters.status && photo.verification_status !== filters.status) return false
-    return true
-  })
+  const filteredPhotos = photos
 
   const center: [number, number] = filteredPhotos.length > 0
     ? [
@@ -109,20 +99,6 @@ export default function MapView() {
         filteredPhotos.reduce((s, p) => s + p.longitude, 0) / filteredPhotos.length,
       ]
     : [20, 0]
-
-  const exportGeoJSON = async () => {
-    try {
-      const response = await api.get('/api/photos/locations')
-      const blob = new Blob([JSON.stringify(response.data, null, 2)], { type: 'application/json' })
-      const url = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.setAttribute('download', `trustcapture-locations-${Date.now()}.geojson`)
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-    } catch { alert('Failed to export GeoJSON') }
-  }
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -139,7 +115,8 @@ export default function MapView() {
           )}
 
           {/* Filters */}
-          <div className="bg-white shadow rounded-lg p-6 mb-6">
+          <div className="bg-white shadow rounded-lg p-6 mb-6 space-y-4">
+            <VendorDateFilters value={selection} onChange={setSelection} />
             <div className="flex flex-wrap items-end gap-4">
               <div className="flex-1 min-w-[200px]">
                 <label className="block text-sm font-medium text-gray-700 mb-1">Campaign</label>
@@ -147,7 +124,7 @@ export default function MapView() {
                   className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
                   <option value="">All Campaigns</option>
                   {campaigns.map((c) => (
-                    <option key={c.campaign_id} value={c.name}>{c.name}</option>
+                    <option key={c.campaign_id} value={c.campaign_code}>{c.name}</option>
                   ))}
                 </select>
               </div>
@@ -159,18 +136,17 @@ export default function MapView() {
                   <option value="verified">Verified</option>
                   <option value="pending">Pending</option>
                   <option value="rejected">Rejected</option>
+                  <option value="flagged">Flagged</option>
                 </select>
               </div>
-              <button onClick={exportGeoJSON}
-                className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 flex items-center">
-                <svg className="h-4 w-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                Export GeoJSON
-              </button>
+              <ReportDownloadButtons basePath="/api/photos/locations/export"
+                filename={'trustcapture-map-' + (selection.vendorId || 'all') + '-' + selection.start + '-' + selection.end}
+                params={{...reportParams(selection),campaign_code:filters.campaign || undefined,status_filter:filters.status || undefined}}
+                disabled={loading || !!error || !validSelection(selection)} />
+
             </div>
             <div className="mt-4 text-sm text-gray-600">
-              Showing {filteredPhotos.length} of {photos.length} locations
+              {filteredPhotos.length} matching locations
             </div>
           </div>
 
@@ -194,7 +170,7 @@ export default function MapView() {
                     />
                     <FlyToLocation photo={selectedPhoto} />
                     {/* Route polyline connecting photos chronologically */}
-                    {filteredPhotos.length > 1 && (
+                    {selection.vendorId && filteredPhotos.length > 1 && (
                       <Polyline
                         positions={filteredPhotos
                           .filter(p => p.latitude && p.longitude && p.latitude !== 0)

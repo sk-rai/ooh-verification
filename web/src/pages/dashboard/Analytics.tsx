@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
+import { VendorDateFilters, ReportDownloadButtons, defaultSelection, reportParams, validSelection, type ReportSelection } from '../../components/ReportFilterControls';
 import VerificationPieChart from '../../components/Charts/VerificationPieChart';
 import TimelineChart from '../../components/Charts/TimelineChart';
 import VendorPerformanceChart from '../../components/Charts/VendorPerformanceChart';
@@ -42,19 +43,46 @@ export const Analytics: React.FC = () => {
   const [statistics, setStatistics] = useState<CampaignStatistics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selection,setSelection] = useState<ReportSelection>(() => defaultSelection());
 
   useEffect(() => {
-    if (campaignCode) {
+    if (campaignCode && validSelection(selection)) {
       fetchStatistics();
     }
-  }, [campaignCode]);
+  }, [campaignCode,selection]);
 
   const fetchStatistics = async () => {
     try {
       setLoading(true);
       setError(null);
-      const response = await api.get(`/reports/campaigns/${campaignCode}/statistics`);
-      setStatistics(response.data);
+      const response = await api.get('/api/reports/campaigns/' + campaignCode + '/activity', {params:reportParams(selection)});
+      const { campaign, rows } = response.data;
+      const photos = rows.filter((row: any) => row.evidence_type === 'photo');
+      const vendors = new Map<string, CampaignStatistics['vendors'][number]>();
+      const timeline = new Map<string, CampaignStatistics['timeline'][number]>();
+      const verification_status = { verified: 0, flagged: 0, rejected: 0 };
+      for (const row of photos) {
+        const vendor = vendors.get(row.vendor_id) || { vendor_name: row.vendor_name, total_photos: 0, verified: 0, flagged: 0, rejected: 0, verification_rate: 0 };
+        const date = String(row.captured_at || '').slice(0, 10);
+        const day = timeline.get(date) || { date, count: 0, verified: 0, flagged: 0, rejected: 0 };
+        vendor.total_photos += 1;
+        day.count += 1;
+        if (row.status === 'verified' || row.status === 'flagged' || row.status === 'rejected') {
+          const status = row.status as keyof typeof verification_status;
+          verification_status[status] += 1;
+          vendor[status] += 1;
+          day[status] += 1;
+        }
+        vendors.set(row.vendor_id, vendor);
+        if (date) timeline.set(date, day);
+      }
+      for (const vendor of vendors.values()) vendor.verification_rate = 100 * vendor.verified / vendor.total_photos;
+      setStatistics({
+        campaign, total_photos: photos.length, verification_status,
+        average_confidence_score: photos.length ? 100 * photos.reduce((sum: number, row: any) => sum + (row.confidence || 0), 0) / photos.length : 0,
+        vendors: [...vendors.values()],
+        timeline: [...timeline.values()].sort((a,b) => a.date.localeCompare(b.date)),
+      });
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to load statistics');
       console.error('Error fetching statistics:', err);
@@ -106,7 +134,7 @@ export const Analytics: React.FC = () => {
   }
 
   const verificationRate = (
-    (statistics.verification_status.verified / statistics.total_photos) * 100
+    statistics.total_photos ? (statistics.verification_status.verified / statistics.total_photos) * 100 : 0
   ).toFixed(1);
 
   return (
@@ -133,6 +161,13 @@ export const Analytics: React.FC = () => {
             ← Back to Campaign
           </button>
         </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow p-6 space-y-4">
+        <VendorDateFilters value={selection} onChange={setSelection} />
+        <ReportDownloadButtons basePath={'/api/reports/campaigns/' + campaignCode}
+          filename={'campaign-' + campaignCode + '-' + (selection.vendorId || 'all') + '-' + selection.start + '-' + selection.end}
+          params={{...reportParams(selection),report_format:'activity'}} disabled={!validSelection(selection)} />
       </div>
 
       {/* Key Metrics */}
@@ -187,30 +222,6 @@ export const Analytics: React.FC = () => {
         />
       </div>
 
-      {/* Export Actions */}
-      <div className="bg-white rounded-lg shadow p-6">
-        <h3 className="text-lg font-bold text-gray-800 mb-4">Export Data</h3>
-        <div className="flex flex-wrap gap-3">
-          <button
-            onClick={() => window.open(`/api/reports/campaigns/${campaignCode}/csv`, '_blank')}
-            className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition"
-          >
-            📊 Export CSV
-          </button>
-          <button
-            onClick={() => window.open(`/api/reports/campaigns/${campaignCode}/pdf`, '_blank')}
-            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition"
-          >
-            📄 Export PDF
-          </button>
-          <button
-            onClick={() => window.open(`/api/reports/campaigns/${campaignCode}/geojson`, '_blank')}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
-          >
-            🗺️ Export GeoJSON
-          </button>
-        </div>
-      </div>
     </div>
   );
 };
