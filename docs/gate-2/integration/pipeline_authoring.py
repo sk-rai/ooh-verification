@@ -1,6 +1,7 @@
 """Owner-scoped form authoring for the disposable Gate 2 pipeline lab."""
 
 from datetime import timedelta
+import os
 import json
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -73,6 +74,12 @@ class MultiDocumentAssignment(WireModel):
     form_version_ids: list[str] = Field(min_length=2, max_length=2)
     vendor_id: str
     expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+
+class CampaignMultiDocumentAssignment(MultiDocumentAssignment):
+    campaign_assignment_id: str
+
+    _membership_uuid = field_validator("campaign_assignment_id")(uuid_text)
 
 
 class CorrectionRequest(WireModel):
@@ -409,8 +416,30 @@ async def list_campaign_inspections(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     after_visit_id: str | None = None,
 ):
-    """List eligible memberships and linked visit status for the campaign owner."""
+    return await campaign_inspection_listing(
+        campaign_id, owner, db, limit, after_visit_id,
+        multi_document=False,
+    )
+
+
+@multi_authoring_router.get("/campaigns/{campaign_id}/inspections")
+async def list_campaign_multi_document_inspections(
+    campaign_id: str, owner: Owner, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    return await campaign_inspection_listing(
+        campaign_id, owner, db, limit, after_visit_id,
+        multi_document=True,
+    )
+
+
+async def campaign_inspection_listing(
+    campaign_id, owner, db, limit, after_visit_id, *,
+    multi_document,
+):
     params = scope(owner) | {
+        "multi_document": multi_document,
         "campaign": wire_uuid(campaign_id),
         "cursor": wire_uuid(after_visit_id) if after_visit_id is not None else None,
         "limit": limit + 1,
@@ -449,9 +478,25 @@ async def list_campaign_inspections(
                (m.assignment_id IS NOT NULL AND v.assignment_id = l.inspection_assignment_id
                 AND v.generation = l.generation) AS membership_current,
                d.form_version_id, f.definition->>'gate2_title' AS title,
-               s.id AS submission_id
+               s.id AS submission_id,
+               (
+                   SELECT jsonb_agg(
+                       jsonb_build_object(
+                           'ordinal', x.ordinal,
+                           'form_version_id', x.form_version_id,
+                           'title', xf.definition->>'gate2_title'
+                       )
+                       ORDER BY x.ordinal
+                   )
+                   FROM inspection_document_instance x
+                   JOIN inspection_form_version xf
+                     ON xf.id = x.form_version_id
+                   WHERE x.visit_id = l.visit_id
+               ) AS document_versions
         FROM public.inspection_campaign_link l
         JOIN public.inspection_visit v ON v.id = l.visit_id
+        JOIN public.inspection_workflow_version w
+          ON w.id = v.workflow_version_id
         JOIN public.inspection_assignment a ON a.id = l.inspection_assignment_id
         JOIN public.inspection_document_instance d
           ON d.visit_id = l.visit_id AND d.ordinal = 1
@@ -462,6 +507,7 @@ async def list_campaign_inspections(
         LEFT JOIN public.inspection_visit_submission s ON s.visit_id = l.visit_id AND s.sealed
         WHERE l.campaign_id = :campaign AND l.tenant_id = :tenant
           AND l.owner_client_id = :owner
+          AND w.multi_document_submission = :multi_document
           AND (CAST(:pilot_vendor AS text) IS NULL OR a.vendor_id = :pilot_vendor)
           AND (CAST(:cursor AS uuid) IS NULL OR l.visit_id > CAST(:cursor AS uuid))
         ORDER BY l.visit_id
@@ -495,6 +541,15 @@ async def list_campaign_inspections(
             "submission_id": str(row["submission_id"]) if row["submission_id"] else None,
         })
 
+        if multi_document:
+            inspections[-1]["documents"] = row["document_versions"]
+
+    if multi_document:
+        issuance_open = issuance_open and (
+            os.getenv("GATE3_V3_ISSUANCE_ENABLED", "false").lower()
+            == "true"
+        )
+
     return {
         "campaign_id": str(params["campaign"]),
         "issuance_open": issuance_open,
@@ -525,6 +580,34 @@ async def assign_campaign_inspection(
     )
 
 
+@multi_authoring_router.post(
+    "/campaigns/{campaign_id}/inspection-assignments",
+    status_code=201,
+)
+async def assign_campaign_multi_document(
+    campaign_id: str, body: CampaignMultiDocumentAssignment,
+    owner: Owner, db: Database,
+    idempotency_key: Annotated[str, Header(
+        alias="Idempotency-Key", min_length=1, max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )],
+):
+    campaign = wire_uuid(campaign_id)
+    pilot = require_pilot_campaign(campaign)
+
+    if pilot and body.vendor_id != pilot.vendor_id:
+        raise WireError(404, "ASSIGNABLE_VENDOR_NOT_FOUND")
+
+    return await create_assignment(
+        body, body.form_version_ids, owner, db, idempotency_key,
+        campaign_id=campaign,
+        allow_new=(
+            os.getenv("GATE3_V3_ISSUANCE_ENABLED", "false").lower()
+            == "true"
+        ),
+    )
+
+
 async def lock_campaign_membership(db, params):
     campaign = (await db.execute(text("""
         SELECT status::text AS status, start_date, end_date
@@ -549,7 +632,8 @@ async def lock_campaign_membership(db, params):
 
 
 async def create_assignment(
-    body, form_version_ids, owner, db, idempotency_key, *, campaign_id=None,
+    body, form_version_ids, owner, db, idempotency_key, *,
+    campaign_id=None, allow_new=True,
 ):
     if not VENDOR_IDENTIFIER.fullmatch(body.vendor_id):
         raise WireError(422, "INVALID_REQUEST")
@@ -560,10 +644,14 @@ async def create_assignment(
     if idempotency_key is not None:
         request = body.model_dump()
         if campaign_id is not None:
-            request = request | {
-                "campaign_id": str(campaign_id),
-                "form_version_id": str(versions[0]),
-            }
+            request = request | {"campaign_id": str(campaign_id)}
+
+            if len(versions) == 1:
+                request["form_version_id"] = str(versions[0])
+            else:
+                request["form_version_ids"] = [
+                    str(version) for version in versions
+                ]
         attempt = params | {
             "key": idempotency_key,
             "request": json.dumps(request, sort_keys=True, separators=(",", ":")),
@@ -571,6 +659,10 @@ async def create_assignment(
         replay = await recall_assignment(db, attempt)
         if replay is not None:
             return replay
+
+    if not allow_new:
+        raise WireError(503, "V3_ISSUANCE_DISABLED")
+
     documents = []
     for ordinal, version in enumerate(versions, 1):
         definition = await db.scalar(text("""
@@ -1171,7 +1263,9 @@ async def inspection_demo_templates(owner: Owner):
     return {"templates": templates}
 
 
-async def linked_owner_report(campaign_id, visit_id, owner, db):
+async def linked_owner_report(
+    campaign_id, visit_id, owner, db, *, document_count=1,
+):
     campaign = wire_uuid(campaign_id)
     pilot = require_pilot_campaign(campaign)
     link = (await db.execute(text("""
@@ -1186,7 +1280,7 @@ async def linked_owner_report(campaign_id, visit_id, owner, db):
     if link is None or (pilot and link["vendor_id"] != pilot.vendor_id):
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
     report = await review_submission(visit_id, owner, db)
-    if len(report["documents"]) != 1:
+    if len(report["documents"]) != document_count:
         raise WireError(404, "SEALED_SUBMISSION_NOT_FOUND")
     return report | {"campaign_id": str(link["campaign_id"]), "campaign_code": link["campaign_code"],
                      "campaign_assignment_id": str(link["campaign_assignment_id"]), "vendor_id": link["vendor_id"]}
@@ -1266,4 +1360,15 @@ async def campaign_inspection_pdf(
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
+    )
+
+
+@multi_authoring_router.get(
+    "/campaigns/{campaign_id}/inspections/{visit_id}/report"
+)
+async def campaign_multi_document_report(
+    campaign_id: str, visit_id: str, owner: Owner, db: Database,
+):
+    return await linked_owner_report(
+        campaign_id, visit_id, owner, db, document_count=2,
     )

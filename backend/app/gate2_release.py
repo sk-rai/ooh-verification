@@ -40,11 +40,55 @@ PDF_ROUTE = (
 )
 
 
+V3_EXECUTION_ROUTES = frozenset({
+    ("GET", "/api/v3/inspection-visits"),
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspection-visits"),
+    ("GET", "/api/v3/inspection-visits/{visit_id}/package"),
+    ("POST", "/api/v3/inspection-visits/{visit_id}/capture-reservations"),
+    ("PUT", "/api/v3/inspection-visits/{visit_id}/capture-reservations/{reservation_id}/original"),
+    ("POST", "/api/v3/inspection-visits/{visit_id}/capture-reservations/{reservation_id}/finalize"),
+    ("POST", "/api/v3/inspection-visits/{visit_id}/submit"),
+})
+
+V3_ISSUANCE_ROUTE = (
+    "POST", "/api/v3/campaigns/{campaign_id}/inspection-assignments"
+)
+
+V3_HISTORY_ROUTES = frozenset({
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspections"),
+    ("GET", "/api/v3/campaigns/{campaign_id}/inspections/{visit_id}/report"),
+})
+
+
 def install_gate2(app):
     pilot_scope()
     active_routes = ROUTES
     if os.getenv("GATE3_PDF_EXPORT_ENABLED", "false").lower() == "true":
         active_routes = ROUTES | {PDF_ROUTE}
+
+    execution = os.getenv(
+        "GATE3_V3_EXECUTION_ENABLED", "false"
+    ).lower() == "true"
+
+    issuance = os.getenv(
+        "GATE3_V3_ISSUANCE_ENABLED", "false"
+    ).lower() == "true"
+
+    history = os.getenv(
+        "GATE3_V3_HISTORY_ENABLED", "false"
+    ).lower() == "true"
+
+    if issuance and not execution:
+        raise RuntimeError("V3 issuance requires V3 execution")
+
+    if execution:
+        active_routes = active_routes | V3_EXECUTION_ROUTES | {
+            V3_ISSUANCE_ROUTE
+        }
+
+    if execution or history:
+        active_routes = active_routes | V3_HISTORY_ROUTES
+
     router = APIRouter()
     seen = set()
     for route in pipeline_app.routes:
