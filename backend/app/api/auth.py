@@ -8,6 +8,7 @@ Provides client and vendor authentication, registration, and token management.
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timedelta
 import uuid
 
@@ -325,8 +326,17 @@ async def vendor_verify_otp(
         vendor.device_verified = True
     vendor.last_login_at = datetime.utcnow()
     proof = issue_enrollment_proof(vendor) if data.request_inspection_enrollment else None
-    await db.commit()
-    
+    try:
+        await db.commit()
+    except IntegrityError as error:
+        await db.rollback()
+        original = error.orig
+        cause = getattr(original, "__cause__", None)
+        constraint = getattr(original, "constraint_name", None) or getattr(cause, "constraint_name", None)
+        if constraint == "vendors_device_id_key":
+            raise HTTPException(409, "Device is already registered to another vendor") from None
+        raise
+
     # Create access token
     access_token = create_access_token(
         data={
