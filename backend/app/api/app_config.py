@@ -4,6 +4,7 @@ App Configuration endpoint.
 Returns capture config, upload config, UI config, branding, and version info.
 Called by Android on every app start. No auth required.
 """
+import os
 from fastapi import APIRouter, Request
 from app.middleware.tenant_context import get_current_tenant
 
@@ -143,11 +144,21 @@ async def get_app_config(request: Request):
     except Exception:
         pass  # Fall back to defaults
 
+    tracking_config = dict(DEFAULT_TRACKING_CONFIG)
+    raw_interval = os.getenv("GPS_TRACKING_INTERVAL_MINUTES")
+    if raw_interval is not None:
+        try:
+            interval = int(raw_interval)
+        except ValueError:
+            interval = DEFAULT_TRACKING_CONFIG["interval_minutes"]
+        if 1 <= interval <= 1440:
+            tracking_config["interval_minutes"] = interval
+
     return {
         "capture_config": DEFAULT_CAPTURE_CONFIG,
         "upload_config": DEFAULT_UPLOAD_CONFIG,
         "ui_config": DEFAULT_UI_CONFIG,
-        "tracking_config": DEFAULT_TRACKING_CONFIG,
+        "tracking_config": tracking_config,
         "branding": branding,
         "version": VERSION_CONFIG,
     }
