@@ -234,12 +234,42 @@ async def list_multi_document_assignments(
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     after_visit_id: str | None = None,
 ):
+    return await discover_v3_assignments(
+        actor, db, limit, after_visit_id,
+    )
+
+
+@app.get("/api/v3/campaigns/{campaign_id}/inspection-visits")
+async def list_campaign_multi_document_assignments(
+    campaign_id: str, actor: Actor, db: Database,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after_visit_id: str | None = None,
+):
+    try:
+        campaign = UUID(uuid_text(campaign_id))
+    except ValueError as error:
+        raise WireError(422, "INVALID_REQUEST") from error
+
+    return await discover_v3_assignments(
+        actor, db, limit, after_visit_id, campaign_id=campaign,
+    )
+
+
+async def discover_v3_assignments(
+    actor, db, limit, after_visit_id, *, campaign_id=None,
+):
     if actor.status.value != "active" or not VENDOR_IDENTIFIER.fullmatch(actor.vendor_id):
         raise WireError(403, "VENDOR_INACTIVE")
     try:
         cursor = UUID(uuid_text(after_visit_id)) if after_visit_id is not None else None
     except ValueError as error:
         raise WireError(422, "INVALID_REQUEST") from error
+
+    pilot = pilot_scope()
+    if pilot:
+        if campaign_id is not None and campaign_id != pilot.campaign_id:
+            return {"assignments": [], "next_after_visit_id": None}
+        campaign_id = pilot.campaign_id
 
     rows = (await db.execute(text("""
         SELECT v.id AS visit_id, v.owner_client_id, v.assignment_id, v.generation,
@@ -253,11 +283,41 @@ async def list_multi_document_assignments(
           AND v.revoked_at IS NULL AND v.expires_at >= clock_timestamp()
           AND v.generation BETWEEN 1 AND :max_generation
           AND (CAST(:cursor AS uuid) IS NULL OR v.id > CAST(:cursor AS uuid))
+          AND (
+              CAST(:campaign_filter AS uuid) IS NULL OR EXISTS (
+                  SELECT 1
+                  FROM inspection_campaign_link issued_link
+                  WHERE issued_link.visit_id = v.id
+                    AND issued_link.campaign_id = :campaign_filter
+              )
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM inspection_campaign_link link
+              WHERE link.visit_id = v.id
+                AND (
+                    link.inspection_assignment_id <> v.assignment_id
+                    OR link.generation <> v.generation
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM campaign_vendor_assignments membership
+                        JOIN campaigns campaign
+                          ON campaign.campaign_id = membership.campaign_id
+                        WHERE membership.assignment_id =
+                              link.campaign_assignment_id
+                          AND membership.campaign_id = link.campaign_id
+                          AND membership.vendor_id = v.vendor_id
+                          AND campaign.tenant_id = v.tenant_id
+                          AND campaign.client_id = v.owner_client_id
+                    )
+                )
+          )
         ORDER BY v.id
         LIMIT :fetch_count
     """), {"tenant": actor.tenant_id, "vendor": actor.vendor_id,
            "max_generation": MAX_GENERATION, "cursor": cursor,
-           "fetch_count": limit + 1})).mappings().all()
+           "fetch_count": limit + 1,
+           "campaign_filter": campaign_id})).mappings().all()
     page = rows[:limit]
     return {
         "assignments": [dict(row) | {"expires_at": utc_timestamp(row["expires_at"])}
